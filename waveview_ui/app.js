@@ -38,7 +38,7 @@ async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(path, opt);
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.data = j; throw e; }
   return j;
 }
 
@@ -108,11 +108,16 @@ function applyState(st) {
 
 async function loadSignals() {
   S.meta = await api('/api/meta');
-  S.all = await api('/api/signals');
+  const got = await api('/api/signals');
+  // a dump with millions of signals keeps its names on the server's index:
+  // the tree then opens one scope at a time, the list's filter searches there
+  S.lazy = !Array.isArray(got);
+  S.all = S.lazy ? [] : got;
   S.width = new Map(S.all);
+  if (S.lazy) await ensureWidths(S.rows.map((r) => r.name));
   for (const r of S.rows) r.w = S.width.get(r.name) || 1;
-  buildTree();
-  $('st-dump').textContent = `${S.meta.dump}  ·  ${S.meta.signals} signals  ·  ${S.meta.timescale}`;
+  if (S.lazy) await buildTreeLazy(); else buildTree();
+  $('st-dump').textContent = `${S.meta.dump}  ·  ${S.meta.signals.toLocaleString()} signals${S.lazy ? ' (indexed)' : ''}  ·  ${S.meta.timescale}`;
   const base = S.meta.dump.split(/[\\/]/).pop();
   document.title = 'waveview · ' + base;
   $('title').textContent = base;
@@ -565,6 +570,37 @@ function findNode(path) {
   return n;
 }
 
+// -- the tree of a dump whose names live on the server's index: a level at a time
+async function buildTreeLazy() {
+  TREE = { name: '', path: '', kids: new Map(), sigs: [], open: true, loaded: false, count: S.meta.signals };
+  await loadLevel(TREE);
+  // open the first levels that have a single child, as GTKWave users expect
+  let n = TREE;
+  while (n.kids.size === 1 && n.sigs.length === 0) { n = [...n.kids.values()][0]; n.open = true; await loadLevel(n); }
+  if (!S.scope) S.scope = n === TREE ? null : n.path;
+  renderTree();
+}
+async function loadLevel(node) {
+  if (node.loaded) return;
+  let d;
+  try { d = await api('/api/scope?path=' + encodeURIComponent(node.path)); } catch (e) { toast(e.message); node.loaded = true; return; }
+  node.kids = new Map();
+  for (const [name, path, count] of d.scopes) node.kids.set(name, { name, path, kids: new Map(), sigs: [], open: false, loaded: false, count });
+  node.sigs = d.signals;
+  for (const [name, w] of d.signals) S.width.set(name, w);
+  node.more = d.more;
+  node.loaded = true;
+}
+async function ensureWidths(names) {
+  const want = names.filter((n) => !S.width.has(n));
+  if (!want.length) return;
+  try {
+    const got = await api('/api/widths', { names: want });
+    for (const n in got) S.width.set(n, got[n][0]);
+  } catch (e) { /* unknown names keep a width of 1 */ }
+}
+function fmtCount(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); }
+
 function renderTree() {
   const box = $('tree');
   box.textContent = '';
@@ -573,11 +609,15 @@ function renderTree() {
       const d = document.createElement('div');
       d.className = 'tnode' + (k.path === S.scope ? ' on' : '');
       d.style.paddingLeft = (6 + depth * 14) + 'px';
-      const tw = document.createElement('span'); tw.className = 'tw'; tw.textContent = k.kids.size ? (k.open ? '▾' : '▸') : '';
+      const tw = document.createElement('span'); tw.className = 'tw';
+      const mayHaveKids = S.lazy && !k.loaded && k.count > 0;
+      tw.textContent = k.kids.size || mayHaveKids ? (k.open ? '▾' : '▸') : '';
       d.append(tw, document.createTextNode(k.name));
-      tw.onclick = (e) => { e.stopPropagation(); k.open = !k.open; renderTree(); };
-      d.onclick = () => { S.scope = k.path; S.pick.clear(); renderTree(); renderSigList(); };
-      d.ondblclick = () => { k.open = !k.open; renderTree(); };
+      if (S.lazy && k.count) { const c = document.createElement('span'); c.className = 'cnt'; c.textContent = fmtCount(k.count); d.append(c); }
+      const toggle = async () => { k.open = !k.open; if (k.open && S.lazy) await loadLevel(k); renderTree(); };
+      tw.onclick = (e) => { e.stopPropagation(); toggle(); };
+      d.onclick = async () => { S.scope = k.path; S.pick.clear(); if (S.lazy) await loadLevel(k); renderTree(); renderSigList(); };
+      d.ondblclick = toggle;
       d.oncontextmenu = (e) => treeMenu(e, k);
       d.title = k.path + '  (right-click: open its module or its instantiation in the source)';
       box.appendChild(d);
@@ -798,7 +838,7 @@ function renderDiagram(d) {
     return orderOf(e.from) > orderOf(e.to);
   };
   for (const e of edges) {
-    if (!nodes.has(e.from) || !nodes.has(e.to) || e.from === e.to || isPlumbing(e) || RESPONSE.has(e.role) || skip(e)) continue;
+    if (!nodes.has(e.from) || !nodes.has(e.to) || e.from === e.to || isPlumbing(e) || e.undirected || RESPONSE.has(e.role) || skip(e)) continue;
     preds.get(e.to).push(e.from);
   }
   const state = new Map();
@@ -872,29 +912,54 @@ function renderDiagram(d) {
   for (const e of edges) { const pk = [e.from, e.to].sort().join('\u0001'); pairCount.set(pk, (pairCount.get(pk) || 0) + 1); }
   const pairRank = new Map();
   for (const e of [...edges].sort((a, b) => b.width - a.width)) { const pk = [e.from, e.to].sort().join('\u0001'); const r = pairRank.get(pk) || 0; e._rank = r; pairRank.set(pk, r + 1); }
+  // wires run orthogonally, like a schematic: out of the source, along a
+  // vertical lane in the gap between the columns, into the sink. Each wire
+  // in a gap gets its own lane so that they do not lie on each other
+  const lanes = new Map();  // gap key -> next lane
+  const laneOf = (key) => { const k = lanes.get(key) || 0; lanes.set(key, k + 1); return k; };
+  const stubSide = (n, side) => (side === 'in' ? n.x : n.x + n.w);
   for (const e of edges) {
     const a = nodes.get(e.from), b = nodes.get(e.to);
     if (!a || !b) continue;
     const fb = bundleOf(a, 'out', e.bundle) || a.out[0], tb = b.in.find((x) => e.nets.some((nt) => x.signals.includes(nt[2]))) || b.in[0];
-    const x1 = a.x + a.w, y1 = fb ? stubY(a, 'out', fb) : a.y + a.h / 2;
-    let x2 = b.x, y2 = tb ? stubY(b, 'in', tb) : b.y + b.h / 2;
-    const g = el('g', { class: 'edge' + (isPlumbing(e) ? ' plumbing' : '') });
-    const sw = isPlumbing(e) ? 1 : 1 + Math.min(5, Math.log2(1 + e.width) / 2);
-    let mx = (x1 + x2) / 2;
-    if (a.rank === b.rank) {
-      // peers in one column: out to the right and back in on the right side
-      x2 = b.x + b.w; mx = x1 + 70;
-      el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, stroke: protoColor(e.protocol), 'stroke-width': sw.toFixed(1) }, g);
-    } else
-    el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, stroke: protoColor(e.protocol), 'stroke-width': sw.toFixed(1) }, g);
-    if (!isPlumbing(e) && e._rank < 3) {
+    const undirected = !!e.undirected;
+    // an undirected net leaves the right side and enters the left side when
+    // the boxes are in order, else it loops like a peer link
+    const x1 = stubSide(a, 'out'), y1 = fb ? stubY(a, 'out', fb) : (undirected && a.in.length && !a.out.length ? stubY(a, 'in', a.in.find((x) => e.nets.some((nt) => x.signals.includes(nt[0]))) || a.in[0]) : a.y + a.h / 2);
+    let x2 = stubSide(b, 'in'), y2 = tb ? stubY(b, 'in', tb) : b.y + b.h / 2;
+    const g = el('g', { class: 'edge' + (isPlumbing(e) ? ' plumbing' : '') + (undirected ? ' undirected' : '') });
+    const sw = isPlumbing(e) || undirected ? 1 : 1 + Math.min(5, Math.log2(1 + e.width) / 2);
+    const color = undirected ? '#8b929c' : protoColor(e.protocol);
+    let d, ax, ay, dir;  // the wire, and where its arrowhead points
+    if (a.rank === b.rank || b.rank < a.rank) {
+      // peers in one column (or a wire back to an earlier column): out to the
+      // right, down or up along a lane, back in on the right side of the sink
+      x2 = b.x + b.w;
+      const lane = laneOf('loop' + a.rank);
+      const mx = Math.max(x1, x2) + 24 + lane * 9;
+      d = `M${x1},${y1} H${mx} V${y2} H${x2}`;
+      ax = x2; ay = y2; dir = -1;
+    } else {
+      const lane = laneOf('gap' + a.rank);
+      const gap = b.x - x1;
+      const mx = x1 + 22 + ((lane * 9) % Math.max(10, gap - 44));
+      d = `M${x1},${y1} H${mx} V${y2} H${x2}`;
+      ax = x2; ay = y2; dir = 1;
+    }
+    el('path', { d, stroke: color, 'stroke-width': sw.toFixed(1), fill: 'none' }, g);
+    if (!undirected) el('path', { d: `M${ax},${ay} l${-6 * dir},-4 v8 z`, fill: color, stroke: 'none', class: 'arrow' }, g);
+    if (!isPlumbing(e) && !undirected && e._rank < 3) {
+      // the label sits on the first horizontal run, a line lower for each
+      // further wire of the same pair of boxes
       const pk = [a.name, b.name].sort().join('\u0001');
       const k = pairSeen.get(pk) || 0;
       pairSeen.set(pk, k + 1);
-      const t = 0.5 + (k % 3 - 1) * 0.2;  // 0.3, 0.5, 0.7 along the edge, and a line lower each time
-      const lx = x1 + (x2 - x1) * t, ly = y1 + (y2 - y1) * t - 4 + k * 13;
       const label = (e.label ? `“${e.label}” ` : '') + (e.protocol || (e.label ? '' : e.bundle)) + (e.role ? ' ' + e.role : '') + ` ${e.width}b`;
-      text(g, lx, ly, label.replace(/\s+/g, ' ').trim(), '', 'middle');
+      text(g, x1 + 6, y1 - 3 + k * 12, label.replace(/\s+/g, ' ').trim(), '', 'start');
+    } else if (undirected) {
+      const label = `${e.bundle} ${e.width}b`;
+      const tl = text(g, x1 + 6, y1 - 3, label, 'undirected', 'start');
+      tl.setAttribute('opacity', '.8');
     }
     g.addEventListener('click', () => {
       const pre = d.scope ? d.scope + '.' : '';
@@ -999,12 +1064,30 @@ function renderSigList() {
   const f = $('filter').value.trim();
   const node = findNode(S.scope) || TREE;
   if (!f) listed = node.sigs.slice();
-  else {
+  else if (S.lazy) {
+    // the names live on the server: ask it, and render when the answer comes
+    const prefix = S.scope ? S.scope + '.' : '';
+    const pat = /[*?]/.test(f) ? f : '*' + f + '*';
+    const seq = (S.filterSeq = (S.filterSeq || 0) + 1);
+    api('/api/names?pattern=' + encodeURIComponent(prefix + pat) + '&limit=500').then((r) => {
+      if (seq !== S.filterSeq) return;
+      listed = r.signals;
+      for (const [n, w] of listed) S.width.set(n, w);
+      renderSigListNow(f, prefix, r.total);
+    }).catch((e) => toast(e.message));
+    return;
+  } else {
     const prefix = S.scope ? S.scope + '.' : '';
     const re = /[*?]/.test(f) ? globRe(f) : null;
     const lf = f.toLowerCase();
     listed = S.all.filter(([n]) => n.startsWith(prefix) && (re ? re.test(n.slice(prefix.length)) || re.test(n.split('.').pop()) : n.toLowerCase().includes(lf)));
   }
+  renderSigListNow(f, S.scope ? S.scope + '.' : '', listed.length);
+}
+
+function renderSigListNow(f, prefix0, total) {
+  const box = $('siglist');
+  box.textContent = '';
   const LIMIT = 2000;
   const prefix = f ? (S.scope ? S.scope + '.' : '') : (S.scope ? S.scope + '.' : '');
   listed.slice(0, LIMIT).forEach(([n, w, kind], i) => {
@@ -1044,8 +1127,9 @@ function renderSigList() {
   }
 }
 
-function addRows(names, index) {
+async function addRows(names, index) {
   const have = new Set(S.rows.map((r) => r.name));
+  if (S.lazy) await ensureWidths(names);  // the names may come from a search, widths not yet known
   const add = names.filter((n) => !have.has(n)).map((n) => ({ name: n, radix: 'hex', w: S.width.get(n) || 1 }));
   if (!add.length) return;
   if (index == null) S.rows.push(...add); else S.rows.splice(index, 0, ...add);
@@ -2608,6 +2692,7 @@ function opChosenHost() {
 }
 function opPick(entry, row) {
   OP.file = entry;
+  $('op-scope').value = opRemembered('scope:' + OP.host + ':' + entry.path);
   for (const el of $('op-list').children) el.classList.toggle('sel', el === row);
   $('op-open').disabled = OP.busy;
 }
@@ -2688,14 +2773,26 @@ async function opOpen() {
   OP.busy = true;
   OP.seq++;  // a listing still on its way must not replace this message
   $('op-open').disabled = true;
-  opMsg(`Opening ${OP.file.name}…` + (OP.host ? ' The first time on a server also builds its reader.' : ''));
+  opMsg(`Opening ${OP.file.name}…` + (OP.host ? ' The first time on a server also builds its reader.' : '') + (OP.file.size > 100e6 ? ' A dump with millions of signals gets a name index the first time (a minute or two), seconds after.' : ''));
   try {
-    await api('/api/open', { host: OP.host, path: OP.file.path, rtl: $('op-rtl').value });
+    await api('/api/open', { host: OP.host, path: OP.file.path, rtl: $('op-rtl').value, scope: $('op-scope').value });
     opRemember('rtl:' + OP.host, $('op-rtl').value);
+    opRemember('scope:' + OP.host + ':' + OP.file.path, $('op-scope').value);
     location.reload();
   } catch (err) {
     OP.busy = false;
     $('op-open').disabled = false;
+    const d = err.data || {};
+    if (d.too_many) {
+      // too many signals to list: the first levels of the hierarchy, largest first, to pick from
+      $('op-scopes').replaceChildren(...d.scopes.map(([s, n]) => { const o = document.createElement('option'); o.value = s; o.label = `${n.toLocaleString()} signals`; return o; }));
+      const sc = $('op-scope').value.trim();
+      opMsg(sc
+        ? `${sc} still holds ${d.signals.toLocaleString()} signals: too many to list. Pick a scope below it (the field offers the largest), or clear Scope and open the whole dump through its name index (the first time builds the index: a minute or two).`
+        : `${OP.file.name} has ${d.signals.toLocaleString()} signals: too many to list at once. Enter a scope (the field offers the largest first levels) and press Open again.`, true);
+      $('op-scope').focus();
+      return;
+    }
     opMsg(err.message, true);
   }
 }

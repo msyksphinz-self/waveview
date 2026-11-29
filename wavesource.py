@@ -70,29 +70,55 @@ class ArithEdges:
         return (self.first + k * self.period for k in range(self.count))
 
 
+class TooManySignals(wq.QueryError):
+    """A dump with more signals than can be listed at once; `scopes` are
+    the first levels of its hierarchy with their signal counts."""
+
+    def __init__(self, path, built):
+        self.path = path
+        self.signals = built["signals"]
+        self.scope_count = built["scope_count"]
+        self.scopes = sorted(built["scopes"].items(), key=lambda kv: -kv[1])
+        top = ", ".join("%s (%s)" % (s, _count(n)) for s, n in self.scopes[:8])
+        super().__init__("%s has %s signals in %s scopes: too many to list at once. Open a part of it with "
+                         "--scope A.B.C (the Scope field of Open… in the viewer; WAVE_INDEX_MIN raises the limit). "
+                         "Largest first levels: %s" % (os.path.basename(path.rstrip("/")), _count(self.signals),
+                                                       _count(self.scope_count), top or "none"))
+
+
+def _count(n):
+    return "{:,}".format(n)
+
+
 class LazyFst(wq.Wave):
     """A dump read in place through a wave server process: fstsrv.c for FST,
     fsdbsrv.cc for FSDB (the same protocol)."""
 
     lazy = True
 
-    def __init__(self, path, argv=None, tool="fstsrv", scope=None, plan=None):
+    def __init__(self, path, argv=None, tool="fstsrv", scope=None, plan=None, make_argv=None):
         """scope: list only the signals below these scopes. plan: a
         nameindex.Plan, for a dump whose names are kept on disk when there
-        are too many to hold (fsdbsrv only)."""
+        are too many to hold (fsdbsrv only). make_argv(extra): the command
+        line with extra server options added, where argv is not a plain
+        local one (over ssh the options must go inside the remote command)."""
         if argv is None:
             binary = w2i.build_fst_tool("fstsrv", verbose=True)
             if binary is None:
                 raise wq.QueryError("cannot build fstsrv.c (needs a C compiler and Verilator's FST library)")
             argv = [binary, path] + scope_args(scope)
+        if make_argv is None:
+            make_argv = lambda extra, base=argv: base + list(extra)  # noqa: E731
         self.path = path
         self.tool = tool
         self.names = None
         meta = plan.ready() if plan is not None else None
         if meta is not None:
-            argv = argv + ["--no-tree", str(meta["scope_count"])]
+            argv = make_argv(["--no-tree", str(meta["scope_count"])])
         elif plan is not None:
-            argv = argv + ["--index", plan.names_tmp(), "--index-min", str(nameindex.min_signals())]
+            argv = make_argv(["--index", plan.index_arg(), "--index-min", str(nameindex.min_signals())])
+        else:
+            argv = make_argv([])
         try:
             self._start(path, argv, tool, scope, plan, meta)
         except BaseException:
@@ -134,6 +160,9 @@ class LazyFst(wq.Wave):
         for line in self.proc.stdout:
             self.rx += len(line)
             listing.append(line)
+            if len(listing) >= 10000:  # a long listing: estimate as it comes, not all held at once
+                self._count_wire(listing)
+                listing = []
             line = line.rstrip("\n")
             if line == "end":
                 ended = True
@@ -150,8 +179,13 @@ class LazyFst(wq.Wave):
                 h, w, name = rest.split(" ", 2)
                 h, w = int(h), int(w)
                 width_of[h] = w
-                dump.signals.append(w2i.Signal(name, w, h, len(dump.signals)))
-            elif kind == "vk":  # the declared type and port direction of the var just listed
+                # after a tab: the declared type and port direction ("-" when unknown)
+                name, _, tk = name.partition("\t")
+                vtype, _, direction = tk.partition(" ")
+                dump.signals.append(w2i.Signal(name, w, h, len(dump.signals),
+                                               vtype if vtype and vtype != "-" else "",
+                                               direction if direction and direction != "-" else ""))
+            elif kind == "vk":  # an older server: the type and direction on a line of their own
                 h, vtype, direction = rest.split(" ", 2)
                 if dump.signals and dump.signals[-1].code == int(h):
                     dump.signals[-1].vtype = vtype if vtype != "-" else ""
@@ -169,7 +203,12 @@ class LazyFst(wq.Wave):
         del listing
         if not ended:
             raise wq.QueryError("%s stopped while listing the signals of %s" % (tool, path))
+        if built is not None and plan is None:
+            # too many signals to list and nowhere to index them (the viewer,
+            # or a dump on another machine): say so, with the scopes to pick from
+            raise TooManySignals(path, built)
         if built is not None:
+            plan.fetch()  # a no-op for a local plan; brings the file from the server for a remote one
             meta = plan.publish(built)
         elif plan is not None:
             plan.discard()
@@ -402,6 +441,11 @@ class LazyFst(wq.Wave):
         arithmetically; anything else is read in full."""
         start, end = self.start_time, self.end_time
         span = self.chunk
+        if getattr(self, "tool", "") == "fsdbsrv":
+            # the FSDB reader loads a signal whole for any read, so a window
+            # saves nothing there: one read of all the edges instead of a
+            # widening series of round trips (each a load) for a slow clock
+            span = end - start + 1
         while True:  # widen the window until it holds 64 edges or the dump
             first = self._rising(sig, start, min(end, start + span))
             if len(first) >= 64 or start + span >= end:
@@ -449,17 +493,30 @@ class RemoteFst(LazyFst):
     """An FST or FSDB on another machine, read through fstsrv or fsdbsrv
     running there, over ssh (remote.py)."""
 
-    def __init__(self, spec, tool="fstsrv", scope=None):
+    def __init__(self, spec, tool="fstsrv", scope=None, extra=(), index=False):
+        """index: a dump with too many signals to list keeps its names in
+        an index written over there and brought here once (RemotePlan)."""
         import remote
 
         r, path = remote.parse(spec)
         self.remote = r
+        plan = None
+        if index and tool == "fsdbsrv" and not scope and nameindex.enabled() and not os.environ.get("WAVEVIEW_REMOTE_FSDBSRV"):
+            try:
+                plan = nameindex.RemotePlan(r, path)
+                extra = ()
+            except (remote.RemoteError, ValueError, IndexError) as exc:
+                sys.stderr.write("wavesource: no name index for %s (%s)\n" % (spec, exc))
+        base = scope_args(scope) + list(extra)
         for attempt in (0, 1):
             try:
-                super().__init__(spec, argv=r.srv_argv(path, tool, scope_args(scope)), tool=tool, scope=scope)
+                super().__init__(spec, argv=r.srv_argv(path, tool, base), tool=tool, scope=scope, plan=plan,
+                                 make_argv=lambda more: r.srv_argv(path, tool, base + list(more)))
                 return
             except remote.RemoteError as exc:
                 raise wq.QueryError(str(exc))
+            except TooManySignals:
+                raise
             except wq.QueryError:
                 if attempt:
                     raise
@@ -485,7 +542,11 @@ def open_lazy(path, scope=None, index=True):
         if ext == ".fst":
             return RemoteFst(path, scope=scope)
         if ext == ".fsdb":
-            return RemoteFst(path, tool="fsdbsrv", scope=scope)
+            # with index: a dump with too many signals to list gets a name
+            # index written over there and brought here; without: it stops
+            # short, naming its scopes
+            return RemoteFst(path, tool="fsdbsrv", scope=scope, extra=limit_args(scope) if (scope or not index) else (),
+                             index=index)
         raise wq.QueryError("remote dumps are served for FST and FSDB only (convert or dump FST on the server)")
     if os.environ.get("WAVE_EAGER") == "1":
         return None
@@ -498,7 +559,21 @@ def open_lazy(path, scope=None, index=True):
             if index and not scope and nameindex.enabled() and not os.environ.get("WAVEVIEW_FSDBSRV"):
                 try:
                     return LazyFst(path, argv=argv, tool="fsdbsrv", plan=nameindex.Plan(path))
+                except TooManySignals:
+                    raise
                 except (OSError, ValueError, wq.QueryError) as exc:
                     sys.stderr.write("wavesource: no name index for %s (%s), listing the signals\n" % (path, exc))
-            return LazyFst(path, argv=argv, tool="fsdbsrv", scope=scope)
+            return LazyFst(path, argv=argv + limit_args(scope), tool="fsdbsrv", scope=scope)
     return None
+
+
+def limit_args(scope):
+    """fsdbsrv options that make a dump with too many signals to list say
+    so (with its scope summary) instead of listing: the names would go to
+    an index file, here nowhere. With a scope, a cap on the listing: a
+    scope can still hold millions."""
+    if os.environ.get("WAVEVIEW_FSDBSRV") or not nameindex.enabled():
+        return []
+    if scope:
+        return ["--list-max", str(nameindex.min_signals())]
+    return ["--index", "/dev/null", "--index-min", str(nameindex.min_signals())]
