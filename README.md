@@ -101,7 +101,9 @@ window opens (Edge or Chrome in app mode). In **Open…**, choose This PC or a h
 from `~/.ssh/config`, press Connect, browse to a dump and open it; **Browse…**
 next to the RTL field picks the filelist (or design file, or folder) for the
 source view from the same listing. Closing the
-window ends the program. You can also drop a `.fst` / `.vcd` / `.fsdb` on the exe.
+window ends the program. A `.wvrc` is listed there too: opening one opens the
+dump on its `dump` line (relative to the `.wvrc`'s folder) with its signals,
+cursors, arrows and comments. You can also drop a `.fst` / `.vcd` / `.fsdb` on the exe.
 A local FSDB still needs Verdi's `fsdb2vcd`; an FSDB on a server with Verdi is
 read there. With arguments it is the normal command line:
 `waveview.exe serve w.fst --open`.

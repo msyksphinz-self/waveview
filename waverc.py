@@ -47,6 +47,7 @@ Colors: red orange yellow green cyan blue purple pink white gray, or #rrggbb.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -299,18 +300,40 @@ def is_nwave(text):
     return False
 
 
-def dump_of(text, base_dir):
-    """The dump a .wvrc names, or None."""
+def dump_word(text):
+    """The path on the 'dump' line of a .wvrc as written, or None."""
     for line in text.splitlines():
         try:
             words = split(line)
         except ValueError:
             continue
         if len(words) >= 2 and words[0] == "dump":
-            r = Reader(None, None, {}, base_dir)
-            r.cmd_dump(words[1:], {})
-            return r.dump
+            return words[1]
     return None
+
+
+def dump_of(text, base_dir):
+    """The dump a .wvrc names, or None."""
+    word = dump_word(text)
+    if word is None:
+        return None
+    r = Reader(None, None, {}, base_dir)
+    r.cmd_dump([word], {})
+    return r.dump
+
+
+def remote_dump_of(text, base, rc_dir):
+    """The dump a .wvrc on a server names, as a remote spec, or None. base is
+    the ssh://host[:port] the file came from; a relative path is taken from
+    the file's folder there (rc_dir, a path on the server)."""
+    word = dump_word(text)
+    if word is None:
+        return None
+    if remote.is_remote(word):
+        return word
+    if word.startswith("~"):
+        raise RcError("dump %s: write a path on the server from / or from the .wvrc's folder" % word)
+    return base + posixpath.normpath(posixpath.join(rc_dir, word))
 
 
 # ---------------------------------------------------------------------------

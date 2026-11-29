@@ -20,7 +20,8 @@ DRIVES = "*"  # the "directory" above C:\ on Windows
 LOCAL_DUMPS = (".fst", ".vcd", ".fsdb")
 # what a listing shows besides folders: the dumps, or what --rtl takes (a
 # filelist, a design JSON, a Verilator XML; a folder is chosen as such)
-KINDS = {"dumps": LOCAL_DUMPS, "rtl": (".f", ".vc", ".flist", ".json", ".xml")}
+# a saved view (.wvrc) opens the dump its "dump" line names
+KINDS = {"dumps": LOCAL_DUMPS + (".wvrc",), "rtl": (".f", ".vc", ".flist", ".json", ".xml")}
 MAX_ENTRIES = 5000
 MAC = sys.platform == "darwin"
 
@@ -50,7 +51,7 @@ for f in *; do
     if [ "$2" = rtl ]; then
       case "$f" in *.f|*.F|*.vc|*.flist|*.json|*.xml) printf 'f %s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f";; esac
     else
-      case "$f" in *.fst|*.FST|*.fsdb|*.FSDB) printf 'f %s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f";; esac
+      case "$f" in *.fst|*.FST|*.fsdb|*.FSDB|*.wvrc) printf 'f %s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f";; esac
     fi
   fi
 done

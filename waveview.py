@@ -54,10 +54,12 @@ import http.server
 import json
 import os
 import platform
+import posixpath
 import queue
 import re
 import secrets
 import signal as signal_mod
+import socket
 import socketserver
 import subprocess
 import sys
@@ -101,7 +103,8 @@ def registry_dir():
 class Hub:
     """The loaded dump, the shared view state, and the push channel."""
 
-    def __init__(self, dump_path, gtkw=None, rtl=None, rc=None, scope=None):
+    def __init__(self, dump_path, gtkw=None, rtl=None, rc=None, scope=None, rc_text=None):
+        # rc_text: (text, name) of a .wvrc read elsewhere (over ssh), applied like rc
         self.scope = scope  # only the signals below these scopes are loaded
         if remote.is_remote(dump_path):
             # a dump on another machine: the view state is kept here
@@ -153,15 +156,18 @@ class Hub:
         self.rc_warnings = []
         if gtkw:
             self._load_gtkw(gtkw)
-        if rc:
+        if rc or rc_text:
             self._fix_state()  # a clock, so that the file can count cycles
-            with open(rc, errors="replace") as fh:
-                text = fh.read()
-            if waverc.is_nwave(text):
+            if rc_text:
+                (text, origin), base_dir = rc_text, "."
+            else:
+                with open(rc, errors="replace") as fh:
+                    text = fh.read()
+                origin, base_dir = os.path.basename(rc), os.path.dirname(os.path.abspath(rc))
+            if rc and waverc.is_nwave(text):
                 self._load_rc(rc)
             else:
-                self.rc_warnings = self.load_wvrc(text, base_dir=os.path.dirname(os.path.abspath(rc)),
-                                                  origin=os.path.basename(rc))
+                self.rc_warnings = self.load_wvrc(text, base_dir=base_dir, origin=origin)
                 for w in self.rc_warnings:
                     sys.stderr.write("waveview: %s\n" % w)
         self._fix_state()
@@ -1612,17 +1618,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _open_dump(self, body):
         """Load the dump first: if that fails, the current view stays."""
         host, path, rtl = body.get("host") or "", body["path"], (body.get("rtl") or "").strip()
+        rc = rc_text = None
         if host:
             r = opener.remote_for(host)
             if not path.startswith("/") or (rtl and not rtl.startswith("/")):
                 raise wq.QueryError("paths on the server must be absolute")
             base = "ssh://%s%s" % (r.host, ":%s" % r.port if r.port else "")
+            if path.lower().endswith(".wvrc"):
+                text = r.read_files([path]).get(path)
+                if text is None:
+                    raise wq.QueryError("cannot read %s on %s" % (path, host))
+                rc_text = (text, posixpath.basename(path))
+                try:
+                    dump = waverc.remote_dump_of(text, base, posixpath.dirname(path))
+                except waverc.RcError as exc:
+                    raise wq.QueryError("%s: %s" % (path, exc))
             path, rtl = base + path, base + rtl if rtl else ""
+        elif path.lower().endswith(".wvrc"):
+            rc = path
+            try:
+                with open(path, errors="replace") as fh:
+                    dump = waverc.dump_of(fh.read(), os.path.dirname(os.path.abspath(path)))
+            except OSError as exc:
+                raise wq.QueryError("cannot read %s: %s" % (path, exc.strerror or exc))
+        if rc or rc_text:
+            if dump is None:
+                raise wq.QueryError("%s has no 'dump' line to say which waveform it is for; open the waveform, "
+                                    "then apply the view with Load rc" % path)
+            path = dump
         if not Handler.opening.acquire(blocking=False):
             return self._send(409, {"error": "another dump is being opened"})
         try:
             try:
-                new = Hub(path, rtl=[rtl] if rtl else None)
+                new = Hub(path, rtl=[rtl] if rtl else None, rc=rc, rc_text=rc_text)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise wq.QueryError("cannot open %s: %s" % (path, exc))
             old, Handler.hub = Handler.hub, new
@@ -1705,7 +1733,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets a second viewer bind a port another one is
+    # still serving, and the browser then reaches the old one (wrong token).
+    # Ask for the port exclusively there, so the next free port is taken.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         # a browser that went away is normal (on Windows it shows as a reset)
@@ -2635,6 +2671,21 @@ def run_selftest():
     first = Handler.hub
     c.call("/api/open", {"path": vcd2})
     check("open: switching retires the old dump", first.retired and c.call("/api/session")["dump"] == vcd2)
+    rcp = os.path.join(os.path.dirname(vcd2), "view.wvrc")
+    with open(rcp, "w") as fh:
+        fh.write("dump %s\ncursor A 70 \"here\"\n" % os.path.basename(path))
+    check("open: a .wvrc is listed", any(e["name"] == "view.wvrc" for e in
+                                          c.call("/api/ls", {"path": os.path.dirname(rcp)})["entries"]))
+    c.call("/api/open", {"path": rcp})
+    check("open: a .wvrc opens its dump with its view", c.call("/api/session")["dump"] == os.path.abspath(path)
+          and [(m["name"], m["time"]) for m in Handler.hub.state["cursors"]] == [("A", 70)])
+    with open(rcp, "w") as fh:
+        fh.write("cursor A 70\n")
+    try:
+        c.call("/api/open", {"path": rcp})
+        check("open: a .wvrc without a dump line is an error", False)
+    except Exception as exc:
+        check("open: a .wvrc without a dump line is an error", "dump" in str(exc))
     Handler.hub.retire()
     httpd.shutdown()
     hub._save()

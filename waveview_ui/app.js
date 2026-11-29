@@ -2303,7 +2303,7 @@ async function opList(host, path) {
       name.textContent = (e.db ? '▣ ' : e.dir ? '▸ ' : '') + e.name;
       const size = document.createElement('span');
       size.className = 'dim';
-      size.textContent = e.db ? 'Verdi KDB' : e.dir ? '' : opSize(e.size);
+      size.textContent = e.db ? 'Verdi KDB' : e.dir ? '' : /\.wvrc$/i.test(e.name) ? 'saved view' : opSize(e.size);
       row.append(name, size);
       if (e.db) row.onclick = () => opRtlChoose(e.path);
       else if (e.dir) row.onclick = () => opList(host, e.path);
@@ -2317,7 +2317,7 @@ async function opList(host, path) {
     }
     const files = d.entries.filter((e) => !e.dir).length;
     if (rtl) opMsg(`${host || OP.local}: click a filelist (.f), a design .json / .xml, a Verdi KDB (work.lib++, simv.daidir), or press Use this folder` + (d.more ? ' (list cut short)' : ''));
-    else opMsg(`${host || OP.local}: ${files} waveform file${files === 1 ? '' : 's'} here` + (d.more ? ' (list cut short)' : ''));
+    else opMsg(`${host || OP.local}: ${files} waveform file${files === 1 ? '' : 's'} here (a .wvrc opens the dump on its 'dump' line, with its view)` + (d.more ? ' (list cut short)' : ''));
   } catch (err) {
     if (seq !== OP.seq) return;
     opMsg(err.message + (host ? '  (ssh must log in without a prompt: a key with ssh-agent, and a known host key)' : ''), true);
