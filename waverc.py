@@ -20,6 +20,8 @@ line.
     signal  u_bru.mispredict_valid
     signal  '*u_rob.commit_*' radix=hex  # glob or unique suffix
     signal  u_rob.flush_valid  radix=bin
+    divider "ROB"                        # a line across the list, with a label
+    blank                                # an empty row
 
     cursor  1234c                        # the main cursor
     marker  1228c
@@ -64,6 +66,23 @@ CURSOR_COLORS = ["#ff9f43", "#4cd964", "#4ea1ff", "#b07cff", "#ff5c5c", "#3fd7e6
 RADIXES = ("hex", "dec", "sdec", "bin", "oct")
 UNITS = {"fs": 1e-15, "ps": 1e-12, "ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0}
 RESERVED = ("cursor", "marker")
+
+DIV_PREFIX = "@div:"  # signal list rows that are a divider or a blank row, not a signal
+
+
+def is_div(row):
+    """A divider or blank row of the signal list ({name, div, label})."""
+    return str(row.get("name", "")).startswith(DIV_PREFIX)
+
+
+def new_div(rows, kind="line", label=""):
+    """A divider ("line") or blank row with a name no other row has."""
+    used = {r["name"] for r in rows}
+    k = 1
+    while DIV_PREFIX + str(k) in used:
+        k += 1
+    return {"name": DIV_PREFIX + str(k), "div": "blank" if kind == "blank" else "line", "label": label}
+
 
 _TERM = re.compile(r"^(?P<base>[A-Za-z_]\w*)?(?P<off>[+-]?\d+(?:\.\d+)?(?P<unit>c|cyc|fs|ps|ns|us|ms|s)?)?$")
 
@@ -246,6 +265,12 @@ class Reader:
 
     cmd_add = cmd_signal
 
+    def cmd_divider(self, args, opts):
+        self.st["signals"].append(new_div(self.st["signals"], "line", " ".join(args)))
+
+    def cmd_blank(self, args, opts):
+        self.st["signals"].append(new_div(self.st["signals"], "blank"))
+
     def cmd_cursor(self, args, opts):
         self._need(args, 1, "cursor TIME | cursor NAME TIME [label] [color=..]")
         if len(args) == 1 and not opts:
@@ -379,6 +404,9 @@ def write(state, wave, timeline, dump=None):
         out.append("note    %s" % _q(state["note"]["text"]))
     out.append("")
     for s in state.get("signals", []):
+        if is_div(s):
+            out.append("blank" if s.get("div") == "blank" else ("divider %s" % _q(s.get("label", ""))).rstrip())
+            continue
         out.append("signal  %s%s" % (s["name"], "" if s.get("radix", "hex") == "hex" else " radix=" + s["radix"]))
     out.append("")
     for i, c in enumerate(state.get("cursors", [])):

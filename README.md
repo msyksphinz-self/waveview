@@ -5,7 +5,9 @@ AI agent use together, built for remote development.
 
 - **GTKWave / Verdi style UI in the browser**: hierarchy tree, signal list,
   names / values / waves, cursor and marker with cycle delta, drag zoom,
-  edge jumps, expression search, radix, drag and drop, Verdi-like keys
+  edge jumps, expression search, radix, drag and drop, Verdi-like keys.
+  Dividers (with a label) and blank rows in the list, kept in `.wvrc`,
+  `.gtkw` and Verdi `.rc`; `g` on a row shows its scope in the hierarchy
 - **Shared view for agents**: the view state lives on the server; a CLI
   (`waveview.py add / goto / marker / annotate / note / find / look / src`)
   drives the same screen the person sees, and "Send to AI" hands the agent a

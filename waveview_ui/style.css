@@ -81,6 +81,11 @@ input:focus, textarea:focus { border-color: var(--accent); }
 #names .r .sc { color: var(--dim); }
 #names .r .rg { color: var(--dim); }
 .r.on { background: var(--rowsel); }
+/* a divider row: a line through the middle, its label on top; a blank row is just empty */
+#names .r.div.line { background-image: linear-gradient(var(--dim), var(--dim)); background-size: 100% 1px; background-position: 0 50%; background-repeat: no-repeat; }
+#names .r.div.line.on { background-color: var(--rowsel); }
+#names .r.div .dl { background: var(--panel); color: var(--dim); font-weight: 600; padding: 0 6px; margin-left: 4px; }
+#names .r.div.on .dl { background: var(--rowsel); }
 .r.dropbefore { border-top: 2px solid var(--accent); }
 .r.dropafter { border-bottom: 2px solid var(--accent); }
 #values .r { text-align: right; }

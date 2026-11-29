@@ -11,7 +11,7 @@ const S = {
   all: [],             // [[name, width]] every signal in the dump
   width: new Map(),    // name -> width
   state: null,         // last state from the server
-  rows: [],            // [{name, radix, w}] shown rows
+  rows: [],            // [{name, radix, w}] shown rows; a divider / blank row is {name: '@div:N', div, label}
   view: [0, 1],
   cursor: null,
   marker: null,
@@ -54,8 +54,11 @@ function pushView() {
   viewTimer = setTimeout(() => cmd('view', { t0: S.view[0], t1: S.view[1] }), 250);
 }
 function pushRows() {
-  cmd('set_signals', { signals: S.rows.map((r) => ({ name: r.name, radix: r.radix })) });
+  cmd('set_signals', { signals: S.rows.map((r) => (r.div ? { name: r.name, div: r.div, label: r.label } : { name: r.name, radix: r.radix })) });
 }
+// a row of the signal list that is a divider line or an empty row, not a signal
+const isDiv = (r) => !!(r && r.div);
+const sigRows = () => S.rows.filter((r) => !r.div);
 function pushSelect() { cmd('select', { signals: [...S.selected] }); }
 
 function connect() {
@@ -78,7 +81,7 @@ function applyState(st) {
   const prevGen = S.state ? S.state.gen : st.gen;
   S.state = st;
   if (!own || firstState) {
-    S.rows = st.signals.map((s) => ({ name: s.name, radix: s.radix, w: S.width.get(s.name) || 1 }));
+    S.rows = st.signals.map((s) => (s.div ? { name: s.name, div: s.div, label: s.label || '' } : { name: s.name, radix: s.radix, w: S.width.get(s.name) || 1 }));
     S.view = [st.view[0], st.view[1]];
     S.cursor = st.cursor;
     S.marker = st.marker;
@@ -179,7 +182,7 @@ function visibleRows() {
   const H = $('wavebox').clientHeight, top = $('lists').scrollTop;
   const first = Math.max(0, Math.floor(top / ROW) - 2);
   const last = Math.min(S.rows.length - 1, Math.ceil((top + H) / ROW) + 2);
-  return S.rows.slice(first, last + 1);
+  return S.rows.slice(first, last + 1).filter((r) => !r.div);
 }
 
 function slots() {
@@ -317,9 +320,9 @@ let valTimer = null;
 function fetchValues() {
   clearTimeout(valTimer);
   valTimer = setTimeout(async () => {
-    if (S.cursor == null || !S.rows.length) { S.vals = {}; renderValues(); return; }
+    if (S.cursor == null || !sigRows().length) { S.vals = {}; renderValues(); return; }
     try {
-      const r = await api('/api/values', { signals: S.rows.map((x) => x.name), t: S.cursor });
+      const r = await api('/api/values', { signals: sigRows().map((x) => x.name), t: S.cursor });
       S.vals = r.values;
       S.cursorCycle = r.cycle;
     } catch (e) { S.vals = {}; }
@@ -413,6 +416,13 @@ function renderRows() {
     d.className = 'r' + (S.selected.has(r.name) ? ' on' : '');
     d.draggable = true;
     d.dataset.i = i;
+    if (r.div) {
+      d.classList.add('div', r.div === 'blank' ? 'blank' : 'line');
+      if (r.div !== 'blank' && r.label) { const l = document.createElement('span'); l.className = 'dl'; l.textContent = r.label; d.append(l); }
+      d.title = r.div === 'blank' ? 'blank row' : 'divider' + (r.label ? ': ' + r.label : '') + '  (double-click to rename)';
+      names.appendChild(d);
+      return;
+    }
     const [sc, leaf] = splitName(r.name);
     const sp1 = document.createElement('span'); sp1.className = 'sc'; sp1.textContent = '';
     const sp2 = document.createElement('span'); sp2.textContent = leaf;
@@ -431,7 +441,8 @@ function renderValues() {
   S.rows.forEach((r) => {
     const d = document.createElement('div');
     d.className = 'r' + (S.selected.has(r.name) ? ' on' : '');
-    d.textContent = S.cursor == null ? '' : fmtVal(S.vals[r.name], r.w, r.radix);
+    if (r.div) d.classList.add('div');
+    d.textContent = S.cursor == null || r.div ? '' : fmtVal(S.vals[r.name], r.w, r.radix);
     vals.appendChild(d);
   });
 }
@@ -1077,6 +1088,7 @@ function drawNow() {
     const r = S.rows[i];
     const top = RULER + i * ROW - scrollTop;
     if (S.selected.has(r.name)) { ctx.fillStyle = C.rowsel; ctx.fillRect(0, top, W, ROW); }
+    if (r.div) { if (r.div !== 'blank') drawDivider(r, top, W, C); continue; }
     drawSignal(rowData(r.name, sl), r, top, W, X, C);
   }
   ctx.restore();
@@ -1157,6 +1169,19 @@ function drawNow() {
 // Debug marks from a waveview rc (.wvrc) or the context menu: named cursors,
 // arrows between signal transitions, comments on the waveform
 // ---------------------------------------------------------------------------
+
+function drawDivider(r, top, W, C) {
+  const y = Math.round(top + ROW / 2) + 0.5;
+  ctx.strokeStyle = C.rtext; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  ctx.globalAlpha = 1;
+  if (r.label) {
+    ctx.textAlign = 'left';
+    const tw = ctx.measureText(r.label).width + 10;
+    ctx.fillStyle = C.bg; ctx.fillRect(8, top + 2, tw, ROW - 4);
+    ctx.fillStyle = C.rtext; ctx.fillText(r.label, 13, top + ROW / 2);
+  }
+}
 
 function rowMidY(name, scrollTop) {
   if (!name) return RULER + 7;
@@ -1296,7 +1321,7 @@ async function rcLines(text, merge = true) {
 function markMenu(e) {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  const i = rowAtY(y), sig = i >= 0 ? S.rows[i].name : '';
+  const i = rowAtY(y), sig = i >= 0 && !isDiv(S.rows[i]) ? S.rows[i].name : '';
   const t = snapT(x), at = rcq(sig + '@' + t);
   const h = hitAt(x, y);
   const st = S.state || {};
@@ -1341,7 +1366,7 @@ function markMenu(e) {
 function finishArrow(x, y) {
   const i = rowAtY(y), a = S.arrowFrom;
   S.arrowFrom = null;
-  if (i < 0) { toast('Point the arrow at a signal row'); draw(); return; }
+  if (i < 0 || isDiv(S.rows[i])) { toast('Point the arrow at a signal row'); draw(); return; }
   const label = prompt('Arrow label (optional)', '');
   if (label == null) { draw(); return; }
   rcLines(`arrow ${rcq(a.signal + '@' + a.t)} ${rcq(S.rows[i].name + '@' + snapT(x))}${label ? ' ' + rcq(label) : ''}`);
@@ -1489,7 +1514,7 @@ function setCursor(t) {
 function setMarker(t) { S.marker = t; draw(); cmd('marker', { time: t }); }
 
 async function edge(dir) {
-  const name = S.rows.find((r) => S.selected.has(r.name))?.name;
+  const name = sigRows().find((r) => S.selected.has(r.name))?.name;
   if (!name) { toast('Select a signal row first'); return; }
   const t0 = S.cursor != null ? S.cursor : S.view[0];
   const r = await api('/api/next_edge', { signal: name, t: t0, dir }).catch((e) => toast(e.message));
@@ -1587,7 +1612,7 @@ namesEl.addEventListener('click', (e) => {
   const r = e.target.closest('.r'); if (!r) return;
   // the first click re-renders the rows, so a dblclick event would land on a
   // detached element: count clicks here instead
-  if (e.detail === 2) { traceSignal(S.rows[+r.dataset.i].name, e.shiftKey); return; }
+  if (e.detail === 2) { const row = S.rows[+r.dataset.i]; if (isDiv(row)) renameDivider(+r.dataset.i); else traceSignal(row.name, e.shiftKey); return; }
   selectRow(+r.dataset.i, e);
 });
 namesEl.addEventListener('dragstart', (e) => {
@@ -1638,10 +1663,25 @@ namesEl.addEventListener('contextmenu', (e) => {
   const r = e.target.closest('.r'); if (!r) return;
   const i = +r.dataset.i;
   if (!S.selected.has(S.rows[i].name)) selectRow(i, null);
+  const add = [
+    { label: 'Insert divider above…', fn: () => insertDivider(i, 'line') },
+    { label: 'Insert blank row above', fn: () => insertDivider(i, 'blank') },
+  ];
+  if (isDiv(S.rows[i])) {
+    showMenu(e.clientX, e.clientY, [
+      ...(S.rows[i].div === 'blank' ? [] : [{ label: 'Rename divider…', fn: () => renameDivider(i) }]),
+      ...add, null,
+      { label: 'Remove', fn: removeSelected },
+    ]);
+    return;
+  }
   const cur = S.rows[i].radix;
   const radix = (k, label) => ({ label, check: cur === k, fn: () => setRadix(k) });
   showMenu(e.clientX, e.clientY, [
     radix('hex', 'Hex'), radix('dec', 'Decimal'), radix('sdec', 'Signed decimal'), radix('bin', 'Binary'), radix('oct', 'Octal'),
+    null,
+    { label: 'Show in hierarchy  (g)', fn: () => revealInTree(S.rows[i].name) },
+    ...add,
     null,
     { label: 'Next edge  →', fn: () => edge('next') },
     { label: 'Previous edge  ←', fn: () => edge('prev') },
@@ -1652,6 +1692,40 @@ namesEl.addEventListener('contextmenu', (e) => {
     { label: 'Remove', fn: removeSelected },
   ]);
 });
+// dividers and blank rows: GTKWave's comment traces
+function insertDivider(i, kind) {
+  let label = '';
+  if (kind !== 'blank') { label = prompt('Divider label (optional)', ''); if (label == null) return; }
+  const used = new Set(S.rows.map((r) => r.name));
+  let k = 1;
+  while (used.has('@div:' + k)) k++;
+  S.rows.splice(i == null ? S.rows.length : i, 0, { name: '@div:' + k, div: kind === 'blank' ? 'blank' : 'line', label: label.trim() });
+  renderRows(); pushRows();
+}
+function renameDivider(i) {
+  const r = S.rows[i];
+  if (!r || r.div !== 'line') return;
+  const label = prompt('Divider label', r.label);
+  if (label == null) return;
+  r.label = label.trim();
+  renderRows(); pushRows();
+}
+
+// the scope a signal is in, opened and chosen in the hierarchy tree, with the signal picked in the list
+function revealInTree(name) {
+  if (!name || name.startsWith('@div:')) { toast('Select a signal row first'); return; }
+  const scope = name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : '';
+  const node = findNode(scope);
+  if (!node) { toast(`${scope} is not in the hierarchy`); return; }
+  for (let n = TREE, parts = scope ? scope.split('.') : [], k = 0; k < parts.length; k++) { n = n.kids.get(parts[k]); n.open = k < parts.length - 1 ? true : n.open; }
+  S.scope = scope || null;
+  $('filter').value = '';
+  S.pick = new Set([name]);
+  renderTree(); renderSigList();
+  $('tree').querySelector('.tnode.on')?.scrollIntoView({ block: 'center' });
+  $('siglist').querySelector('.sig.on')?.scrollIntoView({ block: 'center' });
+}
+
 function braced(n) { return /^[A-Za-z_][\w.]*$/.test(n) ? n : `{${n}}`; }
 
 function showMenu(x, y, items) {
@@ -1670,7 +1744,7 @@ function showMenu(x, y, items) {
 window.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) $('menu').hidden = true; });
 
 function setRadix(k) {
-  for (const r of S.rows) if (S.selected.has(r.name)) r.radix = k;
+  for (const r of S.rows) if (S.selected.has(r.name) && !r.div) r.radix = k;
   renderRows(); pushRows();
 }
 function removeSelected() {
@@ -1730,6 +1804,8 @@ document.addEventListener('keydown', (e) => {
     case '/': e.preventDefault(); $('find').focus(); break;
     case 'a': openAsk(); break;
     case 'S': $('b-src').click(); break;
+    case 'g': revealInTree(sigRows().find((r) => S.selected.has(r.name))?.name); break;
+    case '|': { const i = S.rows.map((r, k) => (S.selected.has(r.name) ? k : -1)).filter((k) => k >= 0).pop(); insertDivider(i == null ? undefined : i + 1, 'line'); break; }
     case 'D': $('b-diag').click(); break;
     case '?': $('helpdlg').showModal(); break;
     default: return;
@@ -2214,7 +2290,7 @@ codeEl.addEventListener('contextmenu', (e) => {
 $('b-src').onclick = () => {
   if (SRC.open) { showSrcPane(false); return; }
   if (SRC.view) { showSrcPane(true); srcAnnot(); return; }
-  const sel = S.rows.find((r) => S.selected.has(r.name)) || S.rows[0];
+  const sel = sigRows().find((r) => S.selected.has(r.name)) || sigRows()[0];
   if (sel) traceSignal(sel.name, false); else showSrcPane(true);
 };
 $('src-close').onclick = () => showSrcPane(false);
@@ -2240,7 +2316,8 @@ $('hsplit').addEventListener('mousedown', (e) => {
 canvas.addEventListener('dblclick', (e) => {
   const rect = canvas.getBoundingClientRect();
   const i = rowAtY(e.clientY - rect.top);
-  if (i >= 0) traceSignal(S.rows[i].name, e.shiftKey);
+  if (i >= 0 && isDiv(S.rows[i])) renameDivider(i);
+  else if (i >= 0) traceSignal(S.rows[i].name, e.shiftKey);
 });
 
 // the agent (or another browser) moved the source view

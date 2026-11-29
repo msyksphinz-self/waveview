@@ -11,6 +11,7 @@ between a person and an AI agent, built for remote development.
     waveview.py serve --rc bug.wvrc      open a saved debug view: signals,
                                          named cursors, arrows, comments
     waveview.py load bug.wvrc | save bug.wvrc   (see waverc.py for the format)
+    waveview.py divider "ROB" | divider --blank   a divider or an empty row in the list
 
 Why it is built this way:
 - The server runs where the dump is (the remote build machine) and needs
@@ -127,7 +128,7 @@ class Hub:
         self.listeners = 0  # agents currently waiting on the inbox
         self.version = 0
         self.state = {
-            "signals": [],  # [{name, radix}]
+            "signals": [],  # [{name, radix}], or a divider / blank row {name: "@div:N", div, label}
             "cursor": None,
             "marker": None,
             "view": None,  # [t0, t1]
@@ -211,7 +212,10 @@ class Hub:
         with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
-                if not line or line[0] in "[*-":
+                if line.startswith("-"):  # a comment trace: a divider, or a blank row
+                    sigs.append(waverc.new_div(sigs, "line" if line[1:].strip() else "blank", line[1:].strip()))
+                    continue
+                if not line or line[0] in "[*":
                     continue
                 if line[0] == "@":
                     try:
@@ -225,7 +229,9 @@ class Hub:
                 name = re.sub(r"\[\d+:\d+\]$", "", line)
                 if name in self.wave.by_name:
                     sigs.append({"name": name, "radix": radix})
-        if sigs:
+        while sigs and waverc.is_div(sigs[-1]) and sigs[-1]["div"] == "blank":
+            sigs.pop()
+        if any(not waverc.is_div(s) for s in sigs):
             self.state["signals"] = sigs
 
     # -- Verdi nWave signal files (.rc) ---------------------------------------
@@ -271,6 +277,11 @@ class Hub:
                             sigs.append({"name": name, "radix": radix})
                         else:
                             missing.append(args[-1])
+                    elif cmd == "addGroup":
+                        # a group starts a divider, labelled unless nWave named it (G1, G2...)
+                        name = line.split(None, 1)[1].strip().strip('"') if len(words) > 1 else ""
+                        if sigs or not re.fullmatch(r"G\d+|", name):
+                            sigs.append(waverc.new_div(sigs, "line", "" if re.fullmatch(r"G\d+", name) else name))
                     elif cmd == "cursor":
                         self.state["cursor"] = float(words[1])
                     elif cmd == "marker" and float(words[1]) > 0:
@@ -279,6 +290,8 @@ class Hub:
                         self.state["view"] = [float(words[1]), float(words[2])]
                 except (ValueError, IndexError):
                     continue
+        while sigs and waverc.is_div(sigs[-1]):  # nWave ends with an empty group
+            sigs.pop()
         if sigs:
             self.state["signals"] = sigs
         if missing:
@@ -304,7 +317,13 @@ class Hub:
             lines.append("marker %f" % st["marker"])
         lines += ["; signal list", 'addGroup "G1"', 'activeDirFile "" "%s"' % self.dump_path]
         flags = {"hex": "-HEX", "dec": "-UNSIGNED -DEC", "sdec": "-2COMP -DEC", "bin": "-BIN", "oct": "-OCT"}
+        groups = 1
         for s in st["signals"]:
+            if waverc.is_div(s):  # nWave has groups, not dividers; a blank row has no equivalent
+                if s.get("div") != "blank":
+                    groups += 1
+                    lines.append('addGroup "%s"' % (s.get("label") or "G%d" % groups).replace('"', "'"))
+                continue
             sig = self.wave.by_name[s["name"]]
             comps = s["name"].split(".")
             if comps[0] == "TOP" and len(comps) > 2:  # Verilator's wrapper scope
@@ -312,7 +331,7 @@ class Hub:
             path = "/" + "/".join(comps) + ("[%d:0]" % (sig.width - 1) if sig.width > 1 else "")
             f = flags.get(s["radix"], "-HEX") + " " if sig.width > 1 else ""
             lines.append("addSignal -h 15 %s%s" % (f, path))
-        lines += ['addGroup "G2"', "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
+        lines += ['addGroup "G%d"' % (groups + 1), "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
         return "\n".join(lines) + "\n"
 
     # -- waveview rc (.wvrc) ----------------------------------------------------
@@ -327,7 +346,7 @@ class Hub:
         st = copy.deepcopy({k: v for k, v in self.state.items() if k != "last"})
         if not merge:
             st.update(cursors=[], arrows=[], comments=[], annotations=[], note=None)
-            if re.search(r"^\s*(signal|add)\s", text, re.M):
+            if re.search(r"^\s*(signal|add|divider|blank)\b", text, re.M):
                 st["signals"] = []
         w = self.wave
         rd = waverc.Reader(w, lambda: wq.Timeline(w, w.by_name[st["clock"]] if st.get("clock") else None),
@@ -347,7 +366,7 @@ class Hub:
         """Drop what the (possibly rebuilt) dump no longer has."""
         w = self.wave
         st = self.state
-        st["signals"] = [s for s in st["signals"] if s.get("name") in w.by_name]
+        st["signals"] = [s for s in st["signals"] if s.get("name") in w.by_name or waverc.is_div(s)]
         if st["clock"] not in w.by_name:
             st["clock"] = None
         if st["clock"] is None:
@@ -580,7 +599,7 @@ class Hub:
         pats = a.get("signals", [])
         drop = set()
         for p in pats if isinstance(pats, list) else [pats]:
-            if p in self.wave.by_name:
+            if p in self.wave.by_name or p.startswith(waverc.DIV_PREFIX):
                 drop.add(p)
             else:
                 drop.update(self._names([p]))
@@ -617,15 +636,32 @@ class Hub:
             del lst[int(a["index"])]
 
     def op_set_signals(self, a):
-        sigs = [s for s in a.get("signals", []) if s.get("name") in self.wave.by_name]
-        self.state["signals"] = [{"name": s["name"], "radix": s.get("radix", "hex")} for s in sigs]
+        out = []
+        for s in a.get("signals", []):
+            if waverc.is_div(s):
+                out.append({"name": s["name"], "div": "blank" if s.get("div") == "blank" else "line",
+                            "label": str(s.get("label") or "")})
+            elif s.get("name") in self.wave.by_name:
+                out.append({"name": s["name"], "radix": s.get("radix", "hex")})
+        self.state["signals"] = out
+
+    def op_divider(self, a):
+        """Add a divider (a line with an optional label) or, with blank, an
+        empty row to the signal list: at index, or after the last row."""
+        row = waverc.new_div(self.state["signals"], "blank" if a.get("blank") else "line", a.get("label") or "")
+        pos = a.get("index")
+        if pos is None:
+            self.state["signals"].append(row)
+        else:
+            self.state["signals"].insert(int(pos), row)
+        return {"added": row["name"]}
 
     def op_radix(self, a):
         names = set()
         for p in a.get("signals") or self.state["selected"]:
             names.update([p] if p in self.wave.by_name else self._names([p]))
         for s in self.state["signals"]:
-            if s["name"] in names:
+            if s["name"] in names and not waverc.is_div(s):
                 s["radix"] = a.get("radix", "hex")
 
     def op_select(self, a):
@@ -1331,7 +1367,7 @@ class Hub:
         st = self.state
         w = self.wave
         tl = self.timeline()
-        names = [s["name"] for s in st["signals"]]
+        names = [s["name"] for s in st["signals"] if not waverc.is_div(s)]
 
         def cyc(t):
             if t is None or not tl.edges:
@@ -1357,6 +1393,9 @@ class Hub:
             "signals": [],
         }
         for s in st["signals"]:
+            if waverc.is_div(s):
+                snap["signals"].append({"name": s["name"], "div": s.get("div", "line"), "label": s.get("label", "")})
+                continue
             sig = w.by_name[s["name"]]
             row = {"name": s["name"], "width": sig.width, "radix": s["radix"]}
             for key in ("cursor", "marker"):
@@ -1438,6 +1477,12 @@ class Hub:
         flags = {"hex": "22", "dec": "24", "sdec": "424", "bin": "28", "oct": "30"}
         current = None
         for s in self.state["signals"]:
+            if waverc.is_div(s):  # a comment trace; "-" alone is a blank row
+                if current != "200":
+                    lines.append("@200")
+                    current = "200"
+                lines.append("-" + ("" if s.get("div") == "blank" else s.get("label", "")))
+                continue
             sig = self.wave.by_name[s["name"]]
             f = flags.get(s["radix"], "22") if sig.width > 1 else "28"
             if f != current:
@@ -1983,14 +2028,21 @@ def print_snapshot(snap, radix="hex"):
     src = snap.get("source")
     if src and src.get("scope"):
         print("source  %s line %s%s" % (src["scope"], src.get("line"), "  (%s)" % src["signal"] if src.get("signal") else ""))
-    sigs = snap["signals"]
+    divs = {i: s for i, s in enumerate(snap["signals"]) if "div" in s}
+    sigs = [s for s in snap["signals"] if "div" not in s]
     if not sigs:
         print("signals (none shown)")
         return
     scope, short = wq.short_names([w2i.Signal(s["name"], s["width"], "", 0) for s in sigs])
     print("signals%s  (value at cursor | at marker)" % (" in " + scope if scope else ""))
     rows = []
-    for s, n in zip(sigs, short):
+    order = iter(zip(sigs, short))
+    for i in range(len(snap["signals"])):
+        if i in divs:
+            d = divs[i]
+            rows.append((" " if d["div"] == "blank" else " -- %s --" % d["label"] if d["label"] else " ----", "", ""))
+            continue
+        s, n = next(order)
         r = s["radix"] if s["radix"] in ("hex", "dec", "bin") else radix
 
         def f(v, s=s, r=r):
@@ -2201,6 +2253,8 @@ def run_client(args):
         show(r) if j else print("removed %d" % r["result"]["removed"])
     elif args.cmd == "clear":
         show(c.cmd("clear"))
+    elif args.cmd == "divider":
+        show(c.cmd("divider", label=" ".join(args.label), blank=args.blank, index=args.at))
     elif args.cmd == "goto":
         r = c.cmd("goto", time=args.time, cycle=args.cycle, span_cycles=args.span)
         show(r) if j else print("cursor at %s" % _t(r["result"]["cursor"]))
@@ -2538,6 +2592,39 @@ def run_selftest():
           and len(hub4.state["arrows"]) == 1)
     hub4.apply("unmark", {"kind": "cursors", "name": "A"})
     check("wvrc: unmark", [c["name"] for c in hub4.state["cursors"]] == ["B"])
+    # dividers and blank rows in the signal list
+    hub6 = Hub(path, rtl=None)
+    hub6.load_wvrc('divider "the bus"\nsignal tb_wave.dut.req\nblank\nsignal tb_wave.dut.data\n')
+    shape = lambda st: [s.get("div") or s["name"] for s in st["signals"]]  # noqa: E731
+    want = ["line", "tb_wave.dut.req", "blank", "tb_wave.dut.data"]
+    check("divider: from a .wvrc", shape(hub6.state) == want and hub6.state["signals"][0]["label"] == "the bus")
+    hub6._fix_state()
+    check("divider: kept when the dump is checked", shape(hub6.state) == want)
+    hub7 = Hub(path, rtl=None)
+    hub7.load_wvrc(hub6.export_wvrc())
+    check("divider: .wvrc round trip", shape(hub7.state) == want and hub7.state["signals"][0]["label"] == "the bus")
+    hub7.apply("set_signals", {"signals": hub6.state["signals"][::-1]})
+    check("divider: set_signals keeps them", shape(hub7.state) == want[::-1])
+    hub7.apply("divider", {"label": "x", "index": 1})
+    hub7.apply("divider", {"blank": True})
+    check("divider: the divider op", shape(hub7.state)[1] == "line" and shape(hub7.state)[-1] == "blank"
+          and len({s["name"] for s in hub7.state["signals"]}) == 6)
+    hub7.apply("remove", {"signals": [hub7.state["signals"][1]["name"]]})
+    check("divider: removed by name", len(hub7.state["signals"]) == 5)
+    snap6 = hub6.snapshot()
+    check("divider: in look", [s.get("div") for s in snap6["signals"]] == ["line", None, "blank", None])
+    gt = os.path.join(tmp, "div.gtkw")
+    with open(gt, "w") as fh:
+        fh.write(hub6.export_gtkw())
+    check("divider: .gtkw comment traces", "-the bus" in open(gt).read())
+    hub8 = Hub(path, rtl=None, gtkw=gt)
+    check("divider: .gtkw round trip", shape(hub8.state) == want)
+    vr = os.path.join(tmp, "div.rc")
+    with open(vr, "w") as fh:
+        fh.write(hub6.export_rc())
+    check("divider: Verdi groups", 'addGroup "the bus"' in open(vr).read())
+    hub9 = Hub(path, rtl=None, rc=vr)
+    check("divider: Verdi round trip (no blank rows there)", shape(hub9.state) == ["line", "tb_wave.dut.req", "tb_wave.dut.data"])
     # stand-in for Verdi's fsdb2vcd: <in> -o <out>
     if os.name == "nt":
         fake = os.path.join(tmp, "fsdb2vcd.cmd")
@@ -2738,6 +2825,11 @@ def build_parser():
     s = sub.add_parser("remove", parents=[client], help="remove signals")
     s.add_argument("signals", nargs="+")
     sub.add_parser("clear", parents=[client], help="remove all signals, notes and labels")
+    s = sub.add_parser("divider", parents=[client],
+                       help="add a divider line (with an optional label) or a blank row to the signal list")
+    s.add_argument("label", nargs="*")
+    s.add_argument("--blank", action="store_true", help="an empty row instead of a line")
+    s.add_argument("--at", type=int, help="row index to insert at (default: at the end)")
     s = sub.add_parser("goto", parents=[client], help="put the cursor there and center the view")
     tc(s)
     s.add_argument("--span", type=int, help="also zoom to this many cycles")
