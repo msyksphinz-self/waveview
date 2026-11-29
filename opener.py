@@ -217,9 +217,9 @@ def wait_for_quit(url):
     browser, which gives no sign when its tab closes, so a dialog is what
     the user quits. Returns when they do (or the dialog is gone)."""
     subprocess.run(["osascript", "-e", "on run argv",
-                    "-e", 'display dialog "waveview is running in your browser at " & (item 1 of argv) & '
+                    "-e", 'display dialog "Periscope is running in your browser at " & (item 1 of argv) & '
                           '"\\n\\nNo Chrome or Edge was found for a window of its own. Quit stops the viewer." '
-                          'with title "waveview" buttons {"Quit"} default button 1',
+                          'with title "Periscope" buttons {"Quit"} default button 1',
                     "-e", "end run", url],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -231,7 +231,7 @@ def report_error(text):
     print("error: %s" % text, file=sys.stderr)
     if MAC and (sys.stdin is None or not sys.stdin.isatty()):
         subprocess.run(["osascript", "-e", "on run argv",
-                        "-e", 'display dialog (item 1 of argv) with title "waveview" buttons {"OK"} '
+                        "-e", 'display dialog (item 1 of argv) with title "Periscope" buttons {"OK"} '
                               "default button 1 with icon stop",
                         "-e", "end run", text],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -23,7 +23,7 @@ FSDB input:
 - .fsdb is Synopsys' closed format, readable only with a Verdi installation.
   The viewer and wavequery read it in place through fsdbsrv.cc, built on
   demand against Verdi's FsdbReader library ($VERDI_HOME/share/FsdbReader;
-  WAVEVIEW_FSDBSRV names one built elsewhere). This tool, and the others
+  PERISCOPE_FSDBSRV names one built elsewhere). This tool, and the others
   without that library, convert it to VCD with Verdi's own fsdb2vcd
   ($FSDB2VCD, PATH or $VERDI_HOME/bin); FSDB2VCD_CMD changes the command line
 
@@ -61,6 +61,13 @@ import subprocess
 import re
 import sys
 import tempfile
+
+
+# The tool was called waveview: a WAVEVIEW_* variable still works when its
+# PERISCOPE_* name is not set
+for _k, _v in list(os.environ.items()):
+    if _k.startswith("WAVEVIEW_") and "PERISCOPE_" + _k[9:] not in os.environ:
+        os.environ["PERISCOPE_" + _k[9:]] = _v
 
 # matplotlib is only needed for drawing. The parser half of this file is also
 # imported by wavequery.py, which must work without it.
@@ -329,7 +336,7 @@ def fst_include():
 
 def cache_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    path = os.path.join(base, "waveview", "build")
+    path = os.path.join(base, "periscope", "build")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -342,7 +349,7 @@ def build_fst_converter(verbose=True):
 def build_fst_tool(name, verbose=True):
     """Compile tools/<name>.c against Verilator's copy of the FST library.
     Returns the binary path or None. The binary is cached and only rebuilt
-    when the C source is newer. A packaged waveview (exe or app) carries its
+    when the C source is newer. A packaged Periscope (exe or app) carries its
     own."""
     bundle = getattr(sys, "_MEIPASS", None)
     if bundle:
@@ -478,8 +485,8 @@ def fsdb_reader():
 def build_fsdb_tool(verbose=True):
     """Compile fsdbsrv.cc against Verdi's FsdbReader library. Returns the
     binary path, or None where there is no Verdi (FSDB is then converted
-    with fsdb2vcd). WAVEVIEW_FSDBSRV names a binary built elsewhere."""
-    override = os.environ.get("WAVEVIEW_FSDBSRV")
+    with fsdb2vcd). PERISCOPE_FSDBSRV names a binary built elsewhere."""
+    override = os.environ.get("PERISCOPE_FSDBSRV")
     if override:
         return override
     source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsdbsrv.cc")

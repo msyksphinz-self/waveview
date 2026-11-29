@@ -1,13 +1,13 @@
-"""waveview rc (.wvrc): a debug view as a text file.
+"""Periscope view file (.wvrc): a debug view as a text file.
 
 A .wvrc file says which signals to show, where the cursors are, and what
 to point at: arrows between signal transitions and comments on the
 waveform. Hand one to the viewer and it opens on exactly that view:
 
-    waveview.py serve --rc bug123.wvrc          # the dump comes from the file
-    waveview.py load bug123.wvrc                # into a running viewer
-    waveview.py load -e 'comment flush_valid@1234c "here"'
-    waveview.py save bug123.wvrc                # the current view, as a file
+    periscope.py serve --rc bug123.wvrc          # the dump comes from the file
+    periscope.py load bug123.wvrc                # into a running viewer
+    periscope.py load -e 'comment flush_valid@1234c "here"'
+    periscope.py save bug123.wvrc                # the current view, as a file
 
 Format: one command per line, arguments split like a shell (quote text
 with spaces), '#' starts a comment. Options are key=value anywhere on the
@@ -407,7 +407,7 @@ def write(state, wave, timeline, dump=None):
         inv = {v: k for k, v in COLORS.items() if k != "grey"}
         return " color=" + inv.get(c, c)
 
-    out = ["# waveview rc: open with  waveview.py serve --rc FILE  or  waveview.py load FILE"]
+    out = ["# Periscope view file: open with  periscope.py serve --rc FILE  or  periscope.py load FILE"]
     if dump:
         out.append("dump    %s" % _q(dump))
     if state.get("clock"):

@@ -7,7 +7,7 @@ a value at the cursor needs it, so the size of the dump does not matter:
 opening costs the hierarchy, a view costs the blocks it overlaps.
 
 It offers the same interface as wavequery.Wave (the in-memory reader used
-for VCD), which is what wavequery and waveview program against:
+for VCD), which is what wavequery and Periscope program against:
 
     signals, by_name, timescale, start_time, end_time
     resolve() select()                    names (inherited)
@@ -501,7 +501,7 @@ class RemoteFst(LazyFst):
         r, path = remote.parse(spec)
         self.remote = r
         plan = None
-        if index and tool == "fsdbsrv" and not scope and nameindex.enabled() and not os.environ.get("WAVEVIEW_REMOTE_FSDBSRV"):
+        if index and tool == "fsdbsrv" and not scope and nameindex.enabled() and not os.environ.get("PERISCOPE_REMOTE_FSDBSRV"):
             try:
                 plan = nameindex.RemotePlan(r, path)
                 extra = ()
@@ -556,7 +556,7 @@ def open_lazy(path, scope=None, index=True):
         binary = w2i.build_fsdb_tool(verbose=True)
         if binary is not None:
             argv = [binary, path] + scope_args(scope)
-            if index and not scope and nameindex.enabled() and not os.environ.get("WAVEVIEW_FSDBSRV"):
+            if index and not scope and nameindex.enabled() and not os.environ.get("PERISCOPE_FSDBSRV"):
                 try:
                     return LazyFst(path, argv=argv, tool="fsdbsrv", plan=nameindex.Plan(path))
                 except TooManySignals:
@@ -572,7 +572,7 @@ def limit_args(scope):
     so (with its scope summary) instead of listing: the names would go to
     an index file, here nowhere. With a scope, a cap on the listing: a
     scope can still hold millions."""
-    if os.environ.get("WAVEVIEW_FSDBSRV") or not nameindex.enabled():
+    if os.environ.get("PERISCOPE_FSDBSRV") or not nameindex.enabled():
         return []
     if scope:
         return ["--list-max", str(nameindex.min_signals())]

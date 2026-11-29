@@ -94,7 +94,7 @@ def _cache_path(path):
     key = "%s|%d|%d|%d" % (os.path.abspath(path), st.st_size, int(st.st_mtime_ns), CACHE_VERSION)
     digest = hashlib.sha1(key.encode()).hexdigest()[:20]
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "waveview", "parse", digest + ".pickle")
+    return os.path.join(base, "periscope", "parse", digest + ".pickle")
 
 
 SELECT_MAX = 10000  # signals one -s pattern may name in a dump read through a name index
@@ -1186,7 +1186,7 @@ def run_selftest():
           lambda t: [e["cycle"] for e in json.loads(t)["events"]] == [0, 2, 3, 7, 9])
     check("max-rows truncates", ["table", path, "-s", "data", "--max-rows", "3"],
           lambda t: "more rows not shown" in t)
-    check("cache is reused", ["info", path], lambda t: os.listdir(os.path.join(tmp, "cache", "waveview", "parse")))
+    check("cache is reused", ["info", path], lambda t: os.listdir(os.path.join(tmp, "cache", "periscope", "parse")))
 
     rc, text = run(["get", path, "--cycle", "1", "-s", "nosuch"])
     ok = rc == 2 and "no signal named" in text
@@ -1243,8 +1243,8 @@ def run_selftest():
         # no Verdi here, fstsrv on a copy of the FST stands in for it
         fsdb = os.path.join(tmp, "selftest.fsdb")
         shutil.copyfile(fst, fsdb)
-        old = os.environ.get("WAVEVIEW_FSDBSRV")
-        os.environ["WAVEVIEW_FSDBSRV"] = w2i.build_fst_tool("fstsrv", verbose=False)
+        old = os.environ.get("PERISCOPE_FSDBSRV")
+        os.environ["PERISCOPE_FSDBSRV"] = w2i.build_fst_tool("fstsrv", verbose=False)
         try:
             w = load(fsdb)
             check("fsdb: read in place through the wave server", ["info", fsdb],
@@ -1252,9 +1252,9 @@ def run_selftest():
             w.close()
         finally:
             if old is None:
-                os.environ.pop("WAVEVIEW_FSDBSRV", None)
+                os.environ.pop("PERISCOPE_FSDBSRV", None)
             else:
-                os.environ["WAVEVIEW_FSDBSRV"] = old
+                os.environ["PERISCOPE_FSDBSRV"] = old
 
     # a real FSDB, where Verdi is installed: vcd2fsdb writes one from the
     # VCD and fsdbsrv, built against the FsdbReader library, reads it back

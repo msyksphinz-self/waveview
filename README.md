@@ -1,15 +1,16 @@
-# waveview
+# Periscope
 
 **A waveform viewer for RTL simulation that you and your AI agent look at together.**
 
 GTKWave / Verdi style, in the browser. The agent drives the same screen you
-see from the command line, and the dump can stay on the build server: only
-what is on screen crosses the network.
+see from the command line. And like a periscope, it looks at a dump that
+stays far away on the build server: only what is on screen crosses the
+network.
 
-![waveview: an agent's note, a label and the marker on the waveform](docs/images/waveview.png)
+![Periscope: an agent's note, a label and the marker on the waveform](docs/images/periscope.png)
 
 - **One view, two users.** The view lives in the viewer, not in the browser.
-  `waveview.py goto --cycle 1234` from an agent moves the cursor on your
+  `periscope.py goto --cycle 1234` from an agent moves the cursor on your
   screen; **Send to AI** hands the agent your question with what you are
   looking at.
 - **The dump stays where it is.** A 3.6 GB FST on a build server opens in
@@ -23,8 +24,8 @@ what is on screen crosses the network.
 flowchart LR
     subgraph desk["Your desktop (Windows / macOS / Linux)"]
         B["Browser window<br/>waveforms, source, notes"]
-        A["AI agent / your shell<br/>waveview.py add · goto · look · src"]
-        V["waveview viewer<br/>one shared view state"]
+        A["AI agent / your shell<br/>periscope.py add · goto · look · src"]
+        V["Periscope viewer<br/>one shared view state"]
         B <--> V
         A <--> V
     end
@@ -56,7 +57,7 @@ up to 5.040). The standalone Windows and macOS builds carry everything.
 ### 1. On the machine with the dump
 
 ```sh
-python3 waveview.py serve sim.fst --rtl rtl/filelist.f
+python3 periscope.py serve sim.fst --rtl rtl/filelist.f
 ```
 
 It prints a URL with a token: open it in a browser (`--open` does it for
@@ -65,8 +66,8 @@ source pane.
 
 ### 2. On your desktop, dump on a build server
 
-Double-click `waveview.exe` (Windows) or `waveview.app` (macOS), or run
-`python3 waveview.py serve --window`. In **Open…**, pick a host from your
+Double-click `periscope.exe` (Windows) or `periscope.app` (macOS), or run
+`python3 periscope.py serve --window`. In **Open…**, pick a host from your
 `~/.ssh/config`, press **Connect**, browse to the dump and open it.
 
 <img src="docs/images/open_dialog.png" alt="The Open dialog: a host from ssh config, a folder on it, the FST files there" width="560">
@@ -74,7 +75,7 @@ Double-click `waveview.exe` (Windows) or `waveview.app` (macOS), or run
 The same from a command line:
 
 ```sh
-python3 waveview.py serve build01:/work/sim/w.fst --rtl build01:/work/rtl/filelist.f --open
+python3 periscope.py serve build01:/work/sim/w.fst --rtl build01:/work/rtl/filelist.f --open
 ```
 
 ssh has to log in without a prompt (a key, with ssh-agent if it has a
@@ -87,12 +88,12 @@ Keep the viewer open and let the agent use the CLI from any shell. It finds
 the running viewer by itself: no port or token to pass.
 
 ```sh
-waveview.py add '*u_rob.commit_*'               # show signals (glob or unique suffix)
-waveview.py goto --cycle 1234 --span 40         # move the cursor and the view
-waveview.py note "flush comes from the BRU mispredict here"
-waveview.py look                                # what the viewer shows, as text
-waveview.py src u_rob.r_rob_head                # its drivers, with values at the cursor
-waveview.py inbox --wait 600                    # wait for a question sent with "Send to AI"
+periscope.py add '*u_rob.commit_*'               # show signals (glob or unique suffix)
+periscope.py goto --cycle 1234 --span 40         # move the cursor and the view
+periscope.py note "flush comes from the BRU mispredict here"
+periscope.py look                                # what the viewer shows, as text
+periscope.py src u_rob.r_rob_head                # its drivers, with values at the cursor
+periscope.py inbox --wait 600                    # wait for a question sent with "Send to AI"
 ```
 
 For Claude Code, the `wave-debug` skill in `.claude/skills/` teaches an agent
@@ -113,7 +114,7 @@ struct read by member shows that member (`i_ex_data.op1`), and an array
 indexed by a genvar shows each element (`i_wb[w_idx].valid` → `[0]=1 [1]=0`).
 Double-click again to keep tracing, into instances and up through ports.
 
-![The source pane: drivers of r_rob_head, values at the cursor next to each signal](docs/images/waveview_source.png)
+![The source pane: drivers of r_rob_head, values at the cursor next to each signal](docs/images/periscope_source.png)
 
 **Debug marks.** Right-click the waveform for named cursors (`A`, `B`, …),
 arrows from one transition to another, and comments on a signal (drag a
@@ -121,8 +122,8 @@ comment's box to move it). Save the whole view to a small text file and hand
 it to someone, or to an agent:
 
 ```sh
-waveview.py save bug123.wvrc            # signals, cursors, arrows, comments
-waveview.py serve --rc bug123.wvrc      # someone else opens exactly that view
+periscope.py save bug123.wvrc            # signals, cursors, arrows, comments
+periscope.py serve --rc bug123.wvrc      # someone else opens exactly that view
 ```
 
 ```
@@ -144,7 +145,7 @@ dump with that view. The format is in `waverc.py`, an example in
 or lines of source) and a block diagram of a scope, with interfaces grouped
 into buses and the protocol told from the names (AXI4, AXI4-Lite,
 AXI4-Stream, APB, AHB, CHI, TileLink, Wishbone, Avalon, valid/ready).
-`waveview.py tree` and `waveview.py diagram <scope>` give the same as text.
+`periscope.py tree` and `periscope.py diagram <scope>` give the same as text.
 
 ## Features
 
@@ -156,11 +157,11 @@ AXI4-Stream, APB, AHB, CHI, TileLink, Wishbone, Avalon, valid/ready).
 | **Remote** | Dumps and RTL on another machine over ssh (`host:/path` or `ssh://host/path`); the reader and the RTL indexer are sent and built there. FST and FSDB only (a VCD has no index) |
 | **Source index** | Heuristic SystemVerilog parser, `verilator --xml-only`, a design JSON, or a Verdi KDB (`work.lib++`, `simv.daidir`) through Verdi's NPI |
 | **Interop** | Verdi nWave `.rc` and GTKWave `.gtkw`, read and written (dividers included) |
-| **Agents** | `waveview.py` drives the viewer; `wavequery.py` answers `info / list / get / table / changes / find` on a dump with bounded text or JSON, no viewer needed |
+| **Agents** | `periscope.py` drives the viewer; `wavequery.py` answers `info / list / get / table / changes / find` on a dump with bounded text or JSON, no viewer needed |
 
 ## Command reference
 
-`waveview.py <command>`: `serve` starts a viewer; the others talk to a
+`periscope.py <command>`: `serve` starts a viewer; the others talk to a
 running one (the newest, or the one for `--dump`).
 
 | Command | What it does |
@@ -174,7 +175,7 @@ running one (the newest, or the one for `--dump`).
 | `load` · `save` · `gtkw` · `rc` | views as `.wvrc`, GTKWave and Verdi files |
 | `status` | the running viewers |
 
-`waveview.py <command> --help` gives the options. Keys in the browser: press
+`periscope.py <command> --help` gives the options. Keys in the browser: press
 `?`.
 
 <details>
@@ -183,31 +184,31 @@ running one (the newest, or the one for `--dump`).
 From a Windows command prompt, with the dump on a Linux build server:
 
 ```bat
-waveview.cmd serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --open
+periscope.cmd serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --open
 ```
 
 An FSDB is read in place by the server's Verdi (`VERDI_HOME` or `fsdb2vcd`
 on the server's `PATH`; the first time builds `fsdbsrv` there). When the
 server's login environment does not say where Verdi is, say it from here with
-`WAVEVIEW_REMOTE_ENV`, which sets variables for every command run there:
+`PERISCOPE_REMOTE_ENV`, which sets variables for every command run there:
 
 ```sh
-export WAVEVIEW_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"
-python3 waveview.py serve build01:/work/sim/w.fsdb --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --window
+export PERISCOPE_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"
+python3 periscope.py serve build01:/work/sim/w.fsdb --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --window
 ```
 
-Set `WAVEVIEW_SSH` to use another ssh command (e.g. `plink -batch`). A
+Set `PERISCOPE_SSH` to use another ssh command (e.g. `plink -batch`). A
 connection that hangs ends with an error instead of waiting for ever.
 
 For a dump with very many signals, the index lives in
-`~/.cache/waveview/index` (`WAVE_INDEX_DIR` moves it, `WAVE_INDEX=0` turns it
+`~/.cache/periscope/index` (`WAVE_INDEX_DIR` moves it, `WAVE_INDEX=0` turns it
 off, `WAVE_INDEX_MIN` is the size it starts at, 1000000 by default).
 </details>
 
 <details>
 <summary><b>Building the standalone apps</b></summary>
 
-**Windows** — `dist/waveview.exe`, needs no Python, Verilator or C compiler.
+**Windows** — `dist/periscope.exe`, needs no Python, Verilator or C compiler.
 Build it from WSL with a Windows Python on `PATH` and Verilator installed:
 
 ```sh
@@ -217,9 +218,9 @@ Build it from WSL with a Windows Python on `PATH` and Verilator installed:
 Zig cross-compiles the FST helpers with a static zlib, PyInstaller packs the
 rest. Double-click the exe for a window (Edge or Chrome in app mode), or drop
 a `.fst` / `.vcd` / `.fsdb` on it; with arguments it is the normal command
-line (`waveview.exe serve w.fst --open`).
+line (`periscope.exe serve w.fst --open`).
 
-**macOS** — `dist/waveview.app` and `dist/waveview` (the same as a plain
+**macOS** — `dist/periscope.app` and `dist/periscope` (the same as a plain
 command). Build it on a Mac with the Xcode command line tools
 (`xcode-select --install`) and `python3`:
 
@@ -230,7 +231,7 @@ command). Build it on a Mac with the Xcode command line tools
 The FST library comes from an installed Verilator that still ships it (up to
 5.040), otherwise the script fetches the 5.040 sources. The app is not
 notarized: the first time, right-click it and choose Open, or run
-`xattr -dr com.apple.quarantine waveview.app`. It is built for the CPU it was
+`xattr -dr com.apple.quarantine periscope.app`. It is built for the CPU it was
 built on.
 </details>
 
@@ -238,7 +239,7 @@ built on.
 
 | File | What |
 |---|---|
-| `waveview.py` + `waveview_ui/` | viewer server, browser UI, CLI client |
+| `periscope.py` + `periscope_ui/` | viewer server, browser UI, CLI client |
 | `waverc.py` | `.wvrc` debug views: read and write (format in its docstring) |
 | `wavequery.py` | text queries over a dump |
 | `wavesource.py`, `fstsrv.c`, `fsdbsrv.cc` | reading FST / FSDB in place, locally or over ssh |
@@ -249,7 +250,7 @@ built on.
 | `wave2img.py`, `fst2vcd_mini.c` | VCD parser; timing diagrams to SVG/PNG (needs matplotlib) |
 | `build_windows.sh`, `build_macos.sh` | the standalone apps |
 | `docs/guide_ja.md` | user guide (Japanese) |
-| `docs/waveview_design_format.md` | design JSON format, for exporters |
+| `docs/design_format.md` | design JSON format, for exporters |
 | `.claude/skills/wave-debug/` | Claude Code skill: how an agent debugs with these tools |
 
 ## Tests
@@ -258,11 +259,13 @@ built on.
 ./run_tests.sh
 ```
 
-Runs the self tests of `waveview.py`, `wavequery.py` and `rtlindex.py`. The FST
+Runs the self tests of `periscope.py`, `wavequery.py` and `rtlindex.py`. The FST
 and remote checks run when the FST helper can be built (Verilator installed)
 and are skipped otherwise.
 
 ## Origin and license
 
-Extracted from the [scariv](https://github.com/msyksphinz-self/scariv) RISC-V
+Periscope was called waveview until late 2026: `waveview.py`, the
+`WAVEVIEW_*` environment variables and views saved under the old name
+still work. Extracted from the [scariv](https://github.com/msyksphinz-self/scariv) RISC-V
 core repository, history included. MIT, see [LICENSE](LICENSE).

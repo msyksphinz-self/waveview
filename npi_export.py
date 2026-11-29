@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Export a Verdi KDB (vericom work.lib++ or a VCS simv.daidir compiled
-with -kdb) as waveview design JSON (docs/waveview_design_format.md), through
+with -kdb) as Periscope design JSON (docs/design_format.md), through
 Verdi's Python NPI.
 
     npi_export.py work.lib++ -o design.json
     npi_export.py simv.daidir -o design.json
-    waveview.py serve w.fsdb --rtl design.json
+    periscope.py serve w.fsdb --rtl design.json
 
 Runs with Verdi's own Python ($VERDI_HOME/platform/linux64/python-3.11), its
 NPI libraries and a Verdi license (SNPSLMD_LICENSE_FILE); rtlindex.py's

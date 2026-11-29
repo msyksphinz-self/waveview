@@ -1,6 +1,6 @@
 ---
 name: wave-debug
-description: Debug RTL behaviour from a simulation waveform (VCD/FST) with wavequery.py (text queries) and waveview.py (the browser waveform viewer shared with the user). Use when a test fails or hangs and you need to see what signals did cycle by cycle, find when a condition first happened, check a handshake / pipeline flow in a dump, or show the user a moment in the waveform.
+description: Debug RTL behaviour from a simulation waveform (VCD/FST) with wavequery.py (text queries) and periscope.py (the browser waveform viewer shared with the user). Use when a test fails or hangs and you need to see what signals did cycle by cycle, find when a condition first happened, check a handshake / pipeline flow in a dump, or show the user a moment in the waveform.
 ---
 
 # Waveform debugging with wavequery.py
@@ -63,27 +63,27 @@ never compare equal to anything; use `isx(s)` to find them.
 - For a picture to put in a doc or show the user, the same window can be
   drawn with `wave2img.py` (needs matplotlib)
 
-## Working in the viewer with the user (waveview.py)
+## Working in the viewer with the user (periscope.py)
 
-When the user has a viewer open (`waveview.py status` lists it), you
+When the user has a viewer open (`periscope.py status` lists it), you
 share one view with them: what you set appears in their browser at once.
 
 ```sh
-waveview.py look                        # what the user is looking at now
-waveview.py look --table                # plus the visible cycles as a table
-waveview.py add '*u_rob.commit_*' '*u_bru.mispredict'
-waveview.py goto --cycle 1234 --span 40 # cursor there, 40 cycles wide
-waveview.py marker --cycle 1228         # cursor-marker delta shows in the UI
-waveview.py annotate --cycle 1230 "redirect"
-waveview.py note "flush at 1234 comes from the mispredict at 1230"
-waveview.py find 'rose(flush_valid)'    # moves the cursor to the next hit
-waveview.py inbox --wait 600            # wait for the user's "Send to AI"
+periscope.py look                        # what the user is looking at now
+periscope.py look --table                # plus the visible cycles as a table
+periscope.py add '*u_rob.commit_*' '*u_bru.mispredict'
+periscope.py goto --cycle 1234 --span 40 # cursor there, 40 cycles wide
+periscope.py marker --cycle 1228         # cursor-marker delta shows in the UI
+periscope.py annotate --cycle 1230 "redirect"
+periscope.py note "flush at 1234 comes from the mispredict at 1230"
+periscope.py find 'rose(flush_valid)'    # moves the cursor to the next hit
+periscope.py inbox --wait 600            # wait for the user's "Send to AI"
 ```
 
-- Start one yourself with `waveview.py serve <dump>` (run it in the
+- Start one yourself with `periscope.py serve <dump>` (run it in the
   background) and give the user the printed URL; on a remote machine they
   forward the port (`ssh -L 8765:localhost:8765 <host>`, or VS Code does it)
-- Use wavequery for the digging, and waveview to show the user the result:
+- Use wavequery for the digging, and periscope.py to show the user the result:
   put the evidence on screen (signals, cursor, marker, labels) and say the
   conclusion in a note
 - `inbox` messages carry the user's view at the time they pressed the button,
@@ -92,29 +92,29 @@ waveview.py inbox --wait 600            # wait for the user's "Send to AI"
 
 ### Pointing at the evidence, and leaving it as a file
 
-Named cursors, arrows and comments go through waveview rc lines
+Named cursors, arrows and comments go through Periscope view file (.wvrc) lines
 (`waverc.py` docstring has the format; times like `1230c`, `A+4c`):
 
 ```sh
-waveview.py load -e 'cursor A 1230c "mispredict" color=red' \
+periscope.py load -e 'cursor A 1230c "mispredict" color=red' \
                  -e 'cursor B A+4c "flush"' \
                  -e 'arrow u_bru.o_mispredict_valid@A -> u_rob.flush_valid@B "4 cycles, expected 2"' \
                  -e 'comment u_rob.flush_valid@A+2c "should rise here"'
-waveview.py save findings.wvrc    # the whole debug view; `serve --rc findings.wvrc` reopens it
-waveview.py unmark arrow 0        # indexes come from `look`
+periscope.py save findings.wvrc    # the whole debug view; `serve --rc findings.wvrc` reopens it
+periscope.py unmark arrow 0        # indexes come from `look`
 ```
 
 When asked for a debug view of a failure without a viewer running, write the
 .wvrc by hand (dump line relative to the file) and check it with
-`waveview.py serve --rc FILE` (warnings name lines that did not apply).
+`periscope.py serve --rc FILE` (warnings name lines that did not apply).
 
 ## The shape of a scope: block diagram
 
 ```sh
-waveview.py tree                       # the hierarchy by size: signals and scopes below each scope, 3 levels
-waveview.py tree u_soc --depth 2       # from a scope
-waveview.py diagram u_soc              # instances with their size and interfaces, and who connects to whom
-waveview.py diagram u_soc --json       # the same for a program
+periscope.py tree                       # the hierarchy by size: signals and scopes below each scope, 3 levels
+periscope.py tree u_soc --depth 2       # from a scope
+periscope.py diagram u_soc              # instances with their size and interfaces, and who connects to whom
+periscope.py diagram u_soc --json       # the same for a program
 ```
 
 `tree` is the first look at an unfamiliar design: where the bulk is, what
@@ -135,8 +135,8 @@ or `wavequery.py list`) and the source (`src`), decide what the interface is
 group of status or debug signals...), then
 
 ```sh
-waveview.py label u_soc u_cpu/dbg "debug trace: 2x4-bit sample outputs"
-waveview.py label u_soc /cfg "register file access from the testbench"   # the scope's own ports
+periscope.py label u_soc u_cpu/dbg "debug trace: 2x4-bit sample outputs"
+periscope.py label u_soc /cfg "register file access from the testbench"   # the scope's own ports
 ```
 
 The name shows in the diagram at once and is kept with the view. When the
@@ -148,10 +148,10 @@ names.
 ## From a waveform value to the RTL that made it
 
 ```sh
-waveview.py src u_rob.r_rob_head            # declaration + drivers, each source line
+periscope.py src u_rob.r_rob_head            # declaration + drivers, each source line
                                                   # followed by its signals' values at the cursor
-waveview.py src u_rob.r_rob_head --loads    # who reads it
-waveview.py src u_rob.r_rob_head --open     # show it in the user's source pane too
+periscope.py src u_rob.r_rob_head --loads    # who reads it
+periscope.py src u_rob.r_rob_head --open     # show it in the user's source pane too
 ```
 
 - Work backwards: find the cycle where the value goes wrong (wavequery find),

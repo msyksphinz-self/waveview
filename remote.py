@@ -1,8 +1,8 @@
 """Remote dumps over ssh: the viewer runs on the desktop (Windows, macOS or
 Linux), the dump stays on the build server.
 
-    waveview.py serve ssh://user@build01/work/sim/w.fst --rtl ssh://user@build01/work/rtl/filelist.f
-    waveview.py serve build01:/work/sim/w.fst          (scp style works too)
+    periscope.py serve ssh://user@build01/work/sim/w.fst --rtl ssh://user@build01/work/rtl/filelist.f
+    periscope.py serve build01:/work/sim/w.fst          (scp style works too)
     wavequery.py info build01:/work/sim/w.fst
 
 How:
@@ -12,14 +12,14 @@ How:
   fsdbsrv.cc does the same for FSDB, on the server's Verdi
 - The first connection to a host builds fstsrv there: the C source is sent
   over ssh and compiled against the server's Verilator FST library, then
-  cached in ~/.cache/waveview/wavesrv/<source hash>/ on the server.
+  cached in ~/.cache/periscope/wavesrv/<source hash>/ on the server.
   Likewise fsdbsrv against the server's Verdi FsdbReader library
 - RTL for the source pane is indexed on the server by sending
   rtlindex.py to the server's python3 (nothing has to be installed),
   and the files the pane shows are fetched over ssh when opened
 - The ssh client is the system one (OpenSSH ships with Windows 10 and
   later). Keys, ~/.ssh/config, jump hosts and agents work as usual. Set
-  WAVEVIEW_SSH to use another command (e.g. "plink -batch")
+  PERISCOPE_SSH to use another command (e.g. "plink -batch")
 
 Spec forms: ssh://[user@]host[:port]/abs/path, or [user@]host:/abs/path.
 A single letter before ':' is a Windows drive, not a host.
@@ -36,6 +36,13 @@ import shlex
 import subprocess
 import sys
 import zlib
+
+
+# The tool was called waveview: a WAVEVIEW_* variable still works when its
+# PERISCOPE_* name is not set
+for _k, _v in list(os.environ.items()):
+    if _k.startswith("WAVEVIEW_") and "PERISCOPE_" + _k[9:] not in os.environ:
+        os.environ["PERISCOPE_" + _k[9:]] = _v
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -87,7 +94,7 @@ class Remote:
         return "ssh://%s%s" % (self.host, ":%s" % self.port if self.port else "")
 
     def argv(self, command, compress=False):
-        base = shlex.split(os.environ.get("WAVEVIEW_SSH", "ssh"), posix=os.name != "nt")
+        base = shlex.split(os.environ.get("PERISCOPE_SSH", "ssh"), posix=os.name != "nt")
         command = with_remote_env(command)
         opts = ["-T", "-o", "ServerAliveInterval=30"]
         if self.batch:
@@ -135,7 +142,7 @@ class Remote:
 
     def _known_path(self):
         base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        return os.path.join(base, "waveview", "remote_fstsrv.json")
+        return os.path.join(base, "periscope", "remote_fstsrv.json")
 
     def _known(self):
         try:
@@ -168,9 +175,9 @@ class Remote:
     def srv(self, tool="fstsrv"):
         """Path of a built wave server on the server machine, built on first
         use. The path is remembered here, so later runs start without the
-        extra round trip. WAVEVIEW_REMOTE_FSTSRV / WAVEVIEW_REMOTE_FSDBSRV
+        extra round trip. PERISCOPE_REMOTE_FSTSRV / PERISCOPE_REMOTE_FSDBSRV
         name one built by hand."""
-        override = os.environ.get("WAVEVIEW_REMOTE_" + tool.upper())
+        override = os.environ.get("PERISCOPE_REMOTE_" + tool.upper())
         if override:
             return override
         known = self._known()
@@ -191,12 +198,12 @@ class Remote:
             return out.split(" ", 1)[1].splitlines()[0]
         if out.startswith("no-fst-lib"):
             raise RemoteError("%s has no Verilator FST library to build fstsrv with; put verilator on PATH "
-                              "there, set VERILATOR_ROOT, or point WAVEVIEW_REMOTE_FSTSRV at a built fstsrv"
+                              "there, set VERILATOR_ROOT, or point PERISCOPE_REMOTE_FSTSRV at a built fstsrv"
                               % self.host)
         if out.startswith("no-fsdb-lib"):
             raise RemoteError("%s has no Verdi FsdbReader library (share/FsdbReader) to build fsdbsrv with; "
                               "set VERDI_HOME there or put verdi / fsdb2vcd on its PATH, or point "
-                              "WAVEVIEW_REMOTE_FSDBSRV at a built fsdbsrv" % self.host)
+                              "PERISCOPE_REMOTE_FSDBSRV at a built fsdbsrv" % self.host)
         raise RemoteError("building %s on %s failed:\n%s" % (tool, self.host, out))
 
     def srv_argv(self, path, tool="fstsrv", extra=()):
@@ -262,8 +269,8 @@ class Remote:
             with open(os.path.join(HERE, "npi_export.py"), "rb") as fh:
                 exporter = fh.read()
             # ssh commands start in the home directory: a relative path there
-            self.put_file(".cache/waveview/npi_export.py", exporter)
-            env = 'WAVEVIEW_NPI_EXPORT="$HOME/.cache/waveview/npi_export.py" '
+            self.put_file(".cache/periscope/npi_export.py", exporter)
+            env = 'PERISCOPE_NPI_EXPORT="$HOME/.cache/periscope/npi_export.py" '
         args = " ".join(shlex.quote(s) for s in specs)
         cmd = "cd %s && %spython3 - %s -o /dev/stdout --quiet" % (shlex.quote(root), env, args)
         raw = self.run(cmd, data=src, timeout=1800)
@@ -272,19 +279,19 @@ class Remote:
 
 def with_remote_env(command):
     """The command line for the server with the variables of
-    WAVEVIEW_REMOTE_ENV set, e.g. "VERDI_HOME=/tools/verdi/Y-2026.03" when
+    PERISCOPE_REMOTE_ENV set, e.g. "VERDI_HOME=/tools/verdi/Y-2026.03" when
     the server's login environment does not say where Verdi is (ssh runs
     commands without a login shell, so ~/.bashrc exports may not be there).
     The command is a shell line (it may start with cd, or chain with &&), so
     it runs under sh with the variables, whatever the login shell there."""
-    text = os.environ.get("WAVEVIEW_REMOTE_ENV", "").strip()
+    text = os.environ.get("PERISCOPE_REMOTE_ENV", "").strip()
     if not text:
         return command
     pairs = []
     for word in shlex.split(text):
         name, eq, value = word.partition("=")
         if not eq or not re.match(r"^[A-Za-z_]\w*$", name):
-            raise RemoteError("WAVEVIEW_REMOTE_ENV: expected NAME=value, got %r" % word)
+            raise RemoteError("PERISCOPE_REMOTE_ENV: expected NAME=value, got %r" % word)
         pairs.append("%s=%s" % (name, shlex.quote(value)))
     return "env %s sh -c %s" % (" ".join(pairs), shlex.quote(command))
 
@@ -296,7 +303,7 @@ SOURCES = {"fstsrv": "fstsrv.c", "fsdbsrv": "fsdbsrv.cc"}
 # are also looked for through a login shell.
 BUILD_SCRIPTS = {
     "fstsrv": r'''
-d="$HOME/.cache/waveview/wavesrv/%(digest)s"
+d="$HOME/.cache/periscope/wavesrv/%(digest)s"
 if [ -x "$d/fstsrv" ]; then echo "ok $d/fstsrv"; cat > /dev/null; exit 0; fi
 mkdir -p "$d" && cat > "$d/fstsrv.c" || exit 3
 R=""
@@ -317,7 +324,7 @@ $CC -O2 -w '-DFST_CONFIG_INCLUDE="fst_config.h"' -I"$I" -o "$d/fstsrv.tmp" "$d/f
 mv "$d/fstsrv.tmp" "$d/fstsrv" && echo "ok $d/fstsrv"
 ''',
     "fsdbsrv": r'''
-d="$HOME/.cache/waveview/wavesrv/%(digest)s"
+d="$HOME/.cache/periscope/wavesrv/%(digest)s"
 if [ -x "$d/fsdbsrv" ]; then echo "ok $d/fsdbsrv"; cat > /dev/null; exit 0; fi
 mkdir -p "$d" && cat > "$d/fsdbsrv.cc" || exit 3
 home_of() { b=$(command -v "$1" 2>/dev/null) || return 1; b=$(readlink -f "$b" 2>/dev/null || echo "$b"); dirname "$(dirname "$b")"; }

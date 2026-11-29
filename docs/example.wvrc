@@ -1,6 +1,6 @@
-# waveview rc: a debug view to hand to someone (or to an AI agent).
-#   waveview.py serve --rc docs/example.wvrc     # opens the dump named below
-#   waveview.py load  docs/example.wvrc          # into a viewer that is already running
+# Periscope view file: a debug view to hand to someone (or to an AI agent).
+#   periscope.py serve --rc docs/example.wvrc     # opens the dump named below
+#   periscope.py load  docs/example.wvrc          # into a viewer that is already running
 # One command per line, shell-style quoting, '#' starts a comment.
 
 dump    ../sim/w.fst                     # relative to this file; host:/path works too

@@ -1,4 +1,5 @@
 # view state saved next to dumps
+*.periscope.json
 *.waveview.json
 __pycache__/
 *.fst

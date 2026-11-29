@@ -1160,7 +1160,7 @@ class Index:
     @classmethod
     def from_doc(cls, doc, root=None, name="design"):
         if doc.get("format") != "waveview-design/1":
-            raise ValueError("%s is not a waveview design file" % name)
+            raise ValueError("%s is not a Periscope design file" % name)
         idx = cls((), root=root or doc.get("root"), producer=doc.get("producer", "json"))
         idx.files = list(doc.get("files", []))
         for name, d in doc["modules"].items():
@@ -1427,7 +1427,7 @@ def export_verdi(spec, quiet=True):
     if not os.path.isdir(spec):
         raise FileNotFoundError("no such KDB: %s" % spec)
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    cache_dir = os.path.join(base, "waveview", "design")
+    cache_dir = os.path.join(base, "periscope", "design")
     os.makedirs(cache_dir, exist_ok=True)
     out = os.path.join(cache_dir, hashlib.sha1(spec.encode()).hexdigest()[:16] + ".json")
     newest = os.stat(spec).st_mtime
@@ -1441,7 +1441,7 @@ def export_verdi(spec, quiet=True):
     home = verdi_home()
     if home is None:
         raise RuntimeError("%s is a Verdi KDB: set VERDI_HOME (or put verdi on PATH) to export it" % spec)
-    script = os.environ.get("WAVEVIEW_NPI_EXPORT") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+    script = os.environ.get("PERISCOPE_NPI_EXPORT") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                                      "npi_export.py")
     if not os.path.isfile(script):
         raise RuntimeError("npi_export.py not found (looked at %s)" % script)
@@ -1695,7 +1695,7 @@ def main(argv=None):
     ap.add_argument("--trace", help="hierarchical signal name to trace")
     ap.add_argument("--loads", action="store_true")
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("-o", "--output", help="write the index as design JSON (waveview serve --rtl <it>); - for stdout")
+    ap.add_argument("-o", "--output", help="write the index as design JSON (periscope.py serve --rtl <it>); - for stdout")
     ap.add_argument("--quiet", action="store_true", help="no summary (with -o -)")
     a = ap.parse_args(argv)
     if a.selftest:

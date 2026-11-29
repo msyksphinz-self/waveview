@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""waveview: a GTKWave / Verdi style waveform viewer in the browser, shared
-between a person and an AI agent, built for remote development.
+"""Periscope: a GTKWave / Verdi style waveform viewer in the browser, shared
+between a person and an AI agent, built for remote development. (It was
+called waveview; waveview.py and the WAVEVIEW_* variables still work.)
 
-    waveview.py serve w.fst              start a viewer on the dump
-    waveview.py add '*u_rob.commit_*'    (from any shell) add signals
-    waveview.py goto --cycle 1234        move the cursor and the view
-    waveview.py note "flush comes from the BRU mispredict here"
-    waveview.py look                     what the viewer shows, as text
-    waveview.py inbox --wait             wait for "Send to AI" from the UI
-    waveview.py serve --rc bug.wvrc      open a saved debug view: signals,
+    periscope.py serve w.fst              start a viewer on the dump
+    periscope.py add '*u_rob.commit_*'    (from any shell) add signals
+    periscope.py goto --cycle 1234        move the cursor and the view
+    periscope.py note "flush comes from the BRU mispredict here"
+    periscope.py look                     what the viewer shows, as text
+    periscope.py inbox --wait             wait for "Send to AI" from the UI
+    periscope.py serve --rc bug.wvrc      open a saved debug view: signals,
                                          named cursors, arrows, comments
-    waveview.py load bug.wvrc | save bug.wvrc   (see waverc.py for the format)
-    waveview.py divider "ROB" | divider --blank   a divider or an empty row in the list
+    periscope.py load bug.wvrc | save bug.wvrc   (see waverc.py for the format)
+    periscope.py divider "ROB" | divider --blank   a divider or an empty row in the list
 
 Why it is built this way:
 - The server runs where the dump is (the remote build machine) and needs
@@ -23,10 +24,10 @@ Why it is built this way:
   change is pushed to every open browser at once. So an agent can say "look
   here" by moving the view, and read back what the person is looking at
 - The command line half finds the running server by itself (a registry under
-  ~/.cache/waveview/server), so an agent does not need to know ports or tokens
+  ~/.cache/periscope/server), so an agent does not need to know ports or tokens
 - When the simulation rewrites the dump, the viewer reloads it in place and
   keeps the signal list, cursor and zoom
-- The view is saved next to the dump (<dump>.waveview.json) and restored on
+- The view is saved next to the dump (<dump>.periscope.json) and restored on
   the next start. --gtkw loads a GTKWave save file, and /api/export.gtkw
   writes one, so the same signal list opens in GTKWave too
 
@@ -80,7 +81,7 @@ import waverc  # noqa: E402
 import opener  # noqa: E402
 import ifaces  # noqa: E402
 
-UI_DIR = os.path.join(HERE, "waveview_ui")
+UI_DIR = os.path.join(HERE, "periscope_ui")
 DEFAULT_PORT = 8765
 
 # Tiles: a tile of level L covers TILE_BUCKETS buckets of 2**L time units.
@@ -92,7 +93,7 @@ TILE_CACHE = 40000
 
 def registry_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    path = os.path.join(base, "waveview", "server")
+    path = os.path.join(base, "periscope", "server")
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
 
@@ -153,7 +154,7 @@ class Hub:
             os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
         else:
             self.dump_path = os.path.abspath(dump_path)
-            self.state_path = self.dump_path + ".waveview.json"
+            self.state_path = self.dump_path + ".periscope.json"
         self.lock = threading.RLock()
         self.retired = False
         # the viewer walks the signal list (hierarchy, search): no name index
@@ -185,7 +186,7 @@ class Hub:
         }
         self.tiles = collections.OrderedDict()
         self.rtl_specs = rtl
-        self.rtl_root = os.environ.get("WAVEVIEW_RTL_ROOT")  # remote: base of the shown file names
+        self.rtl_root = os.environ.get("PERISCOPE_RTL_ROOT")  # remote: base of the shown file names
         self.src = None
         self.src_status = "not indexed"
         self.src_mtimes = {}
@@ -210,17 +211,29 @@ class Hub:
             else:
                 self.rc_warnings = self.load_wvrc(text, base_dir=base_dir, origin=origin)
                 for w in self.rc_warnings:
-                    sys.stderr.write("waveview: %s\n" % w)
+                    sys.stderr.write("periscope: %s\n" % w)
         self._fix_state()
         self._save_timer = None
 
     # -- persistence --------------------------------------------------------
 
+    def _old_state_path(self):
+        """Where the view was saved before the rename (waveview)."""
+        if self.state_path.endswith(".periscope.json") and not self.state_path.startswith(registry_dir()):
+            return self.state_path[:-len(".periscope.json")] + ".waveview.json"
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        return os.path.join(base, "waveview", "server", "state", os.path.basename(self.state_path))
+
     def _restore(self):
-        try:
-            with open(self.state_path) as fh:
-                saved = json.load(fh)
-        except (OSError, ValueError):
+        saved = None
+        for p in (self.state_path, self._old_state_path()):
+            try:
+                with open(p) as fh:
+                    saved = json.load(fh)
+                break
+            except (OSError, ValueError):
+                continue
+        if saved is None:
             return
         for k in ("signals", "cursor", "marker", "view", "clock", "annotations", "note",
                   "cursors", "arrows", "comments", "iflabels"):
@@ -335,7 +348,7 @@ class Hub:
         if sigs:
             self.state["signals"] = sigs
         if missing:
-            sys.stderr.write("waveview: %d signals of %s are not in the dump, e.g. %s\n"
+            sys.stderr.write("periscope: %d signals of %s are not in the dump, e.g. %s\n"
                              % (len(missing), path, ", ".join(missing[:3])))
 
     def export_rc(self):
@@ -344,8 +357,8 @@ class Hub:
         unit = re.sub(r"^1(?=[a-z])", "", self.wave.timescale) or "ps"
         lines = [
             "Magic 271485",
-            "Revision waveview",
-            "; written by waveview",
+            "Revision periscope",
+            "; written by Periscope",
             "; File list:",
             'openDirFile -d / "" "%s"' % self.dump_path,
             "windowTimeUnit %s" % ("1" + unit if unit[0].isalpha() else unit),
@@ -374,7 +387,7 @@ class Hub:
         lines += ['addGroup "G%d"' % (groups + 1), "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
         return "\n".join(lines) + "\n"
 
-    # -- waveview rc (.wvrc) ----------------------------------------------------
+    # -- Periscope view file (.wvrc) ----------------------------------------------------
 
     def load_wvrc(self, text, merge=False, base_dir=".", origin="rc"):
         """Apply a .wvrc. Without merge the file replaces the view: named
@@ -841,7 +854,7 @@ class Hub:
                 files = list(files) + [f for f in idx.files if f not in files]  # `include files are watched too
         except Exception as exc:  # noqa: BLE001
             self.src_status = "index failed: %s" % exc
-            sys.stderr.write("waveview: %s\n" % self.src_status)
+            sys.stderr.write("periscope: %s\n" % self.src_status)
             return
         mt = {}
         for f in files:
@@ -855,7 +868,7 @@ class Hub:
             self.src_mtimes = mt
             self.src_status = "%s: %d modules from %d files (%.1fs)" % (
                 idx.producer, len(idx.modules), len(files), time.time() - t0)
-        sys.stderr.write("waveview: source index: %s\n" % self.src_status)
+        sys.stderr.write("periscope: source index: %s\n" % self.src_status)
 
     def _build_remote_index(self, specs, t0):
         """Index RTL on the server (rtlindex.py runs there over ssh) and fetch
@@ -888,7 +901,7 @@ class Hub:
             self.src_mtimes = {}
             self.src_status = "%s on %s: %d modules (%.1fs)" % (idx.producer, r.host, len(idx.modules),
                                                                time.time() - t0)
-        sys.stderr.write("waveview: source index: %s\n" % self.src_status)
+        sys.stderr.write("periscope: source index: %s\n" % self.src_status)
 
     def traffic(self):
         """How much has been read to show this dump, next to its size: what
@@ -1634,7 +1647,7 @@ class Hub:
             try:
                 wave = wq.load(self.dump_path, scope=self.scope)
             except Exception as exc:  # noqa: BLE001
-                sys.stderr.write("waveview: reload failed, will retry: %s\n" % exc)
+                sys.stderr.write("periscope: reload failed, will retry: %s\n" % exc)
                 last_seen = None
                 continue
             with self.lock:
@@ -1653,7 +1666,7 @@ class Hub:
                 self.state["last"] = {"op": "reload", "source": "file", "client": None, "at": time.time()}
                 self.broadcast("reload", self.meta())
                 self.broadcast("state", self.public_state())
-            sys.stderr.write("waveview: reloaded %s (gen %d)\n" % (self.dump_path, self.gen))
+            sys.stderr.write("periscope: reloaded %s (gen %d)\n" % (self.dump_path, self.gen))
 
     def retire(self):
         """Another dump was opened in this server: save, tell the browsers
@@ -1671,7 +1684,7 @@ class Hub:
 
     def export_gtkw(self):
         lines = [
-            "[*] written by waveview",
+            "[*] written by Periscope",
             '[dumpfile] "%s"' % self.dump_path,
             "[timestart] %d" % int(self.state["view"][0]),
         ]
@@ -1708,15 +1721,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quiet
-        if os.environ.get("WAVEVIEW_DEBUG"):
-            sys.stderr.write("waveview: " + fmt % args + "\n")
+        if os.environ.get("PERISCOPE_DEBUG"):
+            sys.stderr.write("periscope: " + fmt % args + "\n")
 
     # -- plumbing -----------------------------------------------------------
 
     def _authed(self, query):
         if query.get("token", [None])[0] == self.token:
             return True
-        if self.headers.get("X-Waveview-Token") == self.token:
+        if self.token in (self.headers.get("X-Periscope-Token"), self.headers.get("X-Waveview-Token")):
             return True
         cookie = self.headers.get("Cookie", "")
         return ("wvtoken=" + self.token) in cookie
@@ -1750,7 +1763,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         path = url.path
         if not self._authed(query):
-            return self._send(403, {"error": "missing or wrong token; open the URL waveview printed"})
+            return self._send(403, {"error": "missing or wrong token; open the URL Periscope printed"})
         if method == "GET" and "token" in query and not path.startswith("/api/"):
             # move the token into a cookie and drop it from the address bar
             return self._send(
@@ -1800,15 +1813,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/export.rc":
                 with hub.lock:
                     return self._send(200, hub.export_rc(), "text/plain",
-                                      {"Content-Disposition": 'attachment; filename="waveview.rc"'})
+                                      {"Content-Disposition": 'attachment; filename="periscope.rc"'})
             if path == "/api/export.wvrc":
                 with hub.lock:
                     return self._send(200, hub.export_wvrc(), "text/plain",
-                                      {"Content-Disposition": 'attachment; filename="waveview.wvrc"'})
+                                      {"Content-Disposition": 'attachment; filename="periscope.wvrc"'})
             if path == "/api/export.gtkw":
                 with hub.lock:
                     return self._send(200, hub.export_gtkw(), "text/plain",
-                                      {"Content-Disposition": 'attachment; filename="waveview.gtkw"'})
+                                      {"Content-Disposition": 'attachment; filename="periscope.gtkw"'})
             if path == "/api/src/view":
                 with hub.lock:
                     return self._send(200, hub.src_view(query["scope"][0], query.get("file", [None])[0]))
@@ -2022,7 +2035,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def cmd_serve(args):
     if args.rtl_root:
-        os.environ["WAVEVIEW_RTL_ROOT"] = args.rtl_root
+        os.environ["PERISCOPE_RTL_ROOT"] = args.rtl_root
     if args.dump is None and args.rc:
         with open(args.rc, errors="replace") as fh:
             args.dump = waverc.dump_of(fh.read(), os.path.dirname(os.path.abspath(args.rc)))
@@ -2046,7 +2059,7 @@ def cmd_serve(args):
         except OSError:
             continue
     if httpd is None:
-        sys.stderr.write("waveview: no free port\n")
+        sys.stderr.write("periscope: no free port\n")
         return 1
     port = httpd.server_address[1]
     url = "http://localhost:%d/" % port
@@ -2076,13 +2089,13 @@ def cmd_serve(args):
     if hub is not None:
         threading.Thread(target=hub.watch, daemon=True).start()
     hostname = platform.node() or "this-host"
-    print("waveview: %s" % ("serving " + hub.dump_path if hub else "no dump yet, choose one in the window"))
+    print("periscope: %s" % ("serving " + hub.dump_path if hub else "no dump yet, choose one in the window"))
     print("  open      %s?token=%s" % (url, token))
     if hub is not None and remote.is_remote(hub.dump_path):
         print("  data      read over ssh from %s, only what the view asks for" % remote.parse(hub.dump_path)[0].host)
     else:
         print("  remote    ssh -L %d:localhost:%d %s   (VS Code Remote forwards it by itself)" % (port, port, hostname))
-    print("  control   waveview.py add '<pattern>' | goto --cycle N | look | note TEXT")
+    print("  control   periscope.py add '<pattern>' | goto --cycle N | look | note TEXT")
     sys.stdout.flush()
     link = url + "?token=" + token
     if args.window:
@@ -2102,7 +2115,7 @@ def run_window(link, port, on_close):
     import webbrowser
 
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    proc = opener.open_window(link, os.path.join(base, "waveview", "window", str(port)))
+    proc = opener.open_window(link, os.path.join(base, "periscope", "window", str(port)))
     if proc is None:
         webbrowser.open(link)
         if opener.MAC and getattr(sys, "frozen", False) and (sys.stdin is None or not sys.stdin.isatty()):
@@ -2170,8 +2183,8 @@ def sessions():
 
 class Client:
     def __init__(self, dump=None, url=None, token=None):
-        url = url or os.environ.get("WAVEVIEW_URL")
-        token = token or os.environ.get("WAVEVIEW_TOKEN")
+        url = url or os.environ.get("PERISCOPE_URL")
+        token = token or os.environ.get("PERISCOPE_TOKEN")
         if not url:
             ss = sessions()
             if dump:
@@ -2179,7 +2192,7 @@ class Client:
                 ss = [s for s in ss if s["dump"] == want]
             if not ss:
                 raise wq.QueryError(
-                    "no running waveview found%s. Start one with: waveview.py serve <dump>"
+                    "no running Periscope found%s. Start one with: periscope.py serve <dump>"
                     % (" for %s" % dump if dump else "")
                 )
             url, token = ss[0]["url"], ss[0]["token"]
@@ -2191,7 +2204,7 @@ class Client:
     def call(self, path, body=None, timeout=30):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method="POST" if data is not None else "GET")
-        req.add_header("X-Waveview-Token", self.token or "")
+        req.add_header("X-Periscope-Token", self.token or "")
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
@@ -2205,7 +2218,7 @@ class Client:
             except ValueError:
                 raise wq.QueryError(raw)
         except urllib.error.URLError as exc:
-            raise wq.QueryError("cannot reach waveview at %s: %s" % (self.url, exc.reason))
+            raise wq.QueryError("cannot reach Periscope at %s: %s" % (self.url, exc.reason))
         return json.loads(raw) if is_json else raw
 
     def cmd(self, op, **args):
@@ -2411,7 +2424,7 @@ def print_diagram(d):
                                                               ", no known driver" if e.get("undirected") else ""))
     if d.get("unlabelled"):
         print("unnamed %s" % ", ".join(d["unlabelled"]))
-        print("        (name one: waveview.py label %s <box/bundle> \"what it is\"; its signals: diagram --json)"
+        print("        (name one: periscope.py label %s <box/bundle> \"what it is\"; its signals: diagram --json)"
               % (d["scope"] or "''"))
 
 
@@ -2483,7 +2496,7 @@ def run_client(args):
     if args.cmd == "status":
         ss = sessions()
         if not ss:
-            print("no waveview running")
+            print("no Periscope running")
         for s in ss:
             print("%s  pid %d  %s" % (s["url"], s["pid"], s["dump"] or "(no dump open)"))
         return 0
@@ -2626,7 +2639,7 @@ def run_selftest():
     """Start a server on the wave2img synthetic dump and drive it over HTTP."""
     import tempfile
 
-    tmp = tempfile.mkdtemp(prefix="waveview_selftest_")
+    tmp = tempfile.mkdtemp(prefix="periscope_selftest_")
     os.environ["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
     path = os.path.join(tmp, "t.vcd")
     w2i.write_selftest_vcd(path)
@@ -2812,7 +2825,7 @@ def run_selftest():
           and hub3.state["signals"][1]["radix"] == "sdec" and hub3.state["cursor"] == 50 and hub3.state["view"] == [10, 90])
     out_rc = hub3.export_rc()
     check("nWave .rc export", "addSignal -h 15 -2COMP -DEC /tb_wave/dut/data[15:0]" in out_rc and "cursor 50.000000" in out_rc)
-    # waveview rc: a debug view with named cursors, arrows and comments
+    # Periscope view file: a debug view with named cursors, arrows and comments
     wvrc = os.path.join(tmp, "dbg.wvrc")
     with open(wvrc, "w") as fh:
         fh.write("# debug view\ndump t.vcd\nnote 'req answered late'\nsignal clk radix=bin\nsignal req\n"
@@ -2938,8 +2951,8 @@ def run_selftest():
                      'while [ $# -gt 0 ]; do case "$1" in -T|-C) shift;; -o|-p) shift 2;; *) break;; esac; done\n'
                      'shift\ncd "%s" && HOME="%s" exec sh -c "$*"\n' % (rhome, rhome))
         os.chmod(fake, 0o755)
-        old = os.environ.get("WAVEVIEW_SSH")
-        os.environ["WAVEVIEW_SSH"] = fake
+        old = os.environ.get("PERISCOPE_SSH")
+        os.environ["PERISCOPE_SSH"] = fake
         try:
             spec = "buildhost:" + fst
             rw = wq.load(spec)
@@ -2977,9 +2990,9 @@ def run_selftest():
                   [e["name"] for e in seen["entries"] if not e["dir"]] == ["list.f"])
         finally:
             if old is None:
-                os.environ.pop("WAVEVIEW_SSH", None)
+                os.environ.pop("PERISCOPE_SSH", None)
             else:
-                os.environ["WAVEVIEW_SSH"] = old
+                os.environ["PERISCOPE_SSH"] = old
     # the Open dialog: start with no dump, list, open, and refuse a bad host
     Handler.hub = None
     check("no dump: session is empty", c.call("/api/session")["dump"] is None)
@@ -3045,13 +3058,13 @@ def run_selftest():
     Handler.hub.retire()
     httpd.shutdown()
     hub._save()
-    check("state saved next to the dump", os.path.isfile(path + ".waveview.json"))
+    check("state saved next to the dump", os.path.isfile(path + ".periscope.json"))
     print("selftest: %s" % ("PASS" if not fails else "%d FAILED" % fails))
     return 1 if fails else 0
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="waveview", description=__doc__.split("\n")[0],
+    p = argparse.ArgumentParser(prog="periscope", description=__doc__.split("\n")[0],
                                 epilog=__doc__.split("\n", 2)[2], formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -3062,7 +3075,7 @@ def build_parser():
     s.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     s.add_argument("--token", help="fixed access token (default: random)")
     s.add_argument("--gtkw", help="load the signal list from a GTKWave save file")
-    s.add_argument("--rc", help="open on a saved view: a waveview rc (.wvrc: signals, cursors, arrows, "
+    s.add_argument("--rc", help="open on a saved view: a Periscope view file (.wvrc: signals, cursors, arrows, "
                                 "comments; see waverc.py) or a Verdi nWave save file (.rc)")
     s.add_argument("--rtl", action="append",
                    help="RTL sources for the source view: a .f filelist, a file or a directory "
@@ -3134,13 +3147,13 @@ def build_parser():
     sub.add_parser("gtkw", parents=[client], help="print the view as a GTKWave save file")
     sub.add_parser("rc", parents=[client], help="print the view as a Verdi nWave save file (.rc)")
     s = sub.add_parser("load", parents=[client],
-                       help="apply a waveview rc file (.wvrc): signals, cursors, arrows, comments")
+                       help="apply a Periscope view file (.wvrc): signals, cursors, arrows, comments")
     s.add_argument("file", nargs="?", help="the .wvrc file, or - for stdin")
     s.add_argument("-e", dest="lines", action="append", default=[],
                    help="apply this rc line on top of the view (repeatable), e.g. "
                         "-e 'arrow req@10c ack@12c \"2 cycles\"'")
     s.add_argument("--merge", action="store_true", help="add to the view instead of replacing it")
-    s = sub.add_parser("save", parents=[client], help="write the view as a waveview rc file (.wvrc)")
+    s = sub.add_parser("save", parents=[client], help="write the view as a Periscope view file (.wvrc)")
     s.add_argument("file", nargs="?", help="output file (default: stdout)")
     s = sub.add_parser("unmark", parents=[client], help="remove named cursors, arrows or comments")
     s.add_argument("kind", choices=("cursor", "arrow", "comment", "label"))
@@ -3194,7 +3207,7 @@ def main(argv=None):
         opener.report_error(str(exc))
     else:
         if rc:
-            opener.report_error("waveview exited with status %d" % rc)
+            opener.report_error("Periscope exited with status %d" % rc)
     return rc
 
 

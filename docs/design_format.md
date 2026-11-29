@@ -1,9 +1,12 @@
-# waveview design JSON (`waveview-design/1`)
+# Periscope design JSON (`waveview-design/1`)
 
-The elaborated-design description that `waveview.py serve --rtl <file>.json`
+(The format id keeps the tool's former name, waveview, so that files
+written before the rename still load.)
+
+The elaborated-design description that `periscope.py serve --rtl <file>.json`
 and `rtlindex.py <file>.json` read. It is what an exporter from another
 design database (a Verdi KDB, a VCS `simv.daidir` through Verdi's NPI, a
-commercial linter's database) writes so that waveview's source pane, active
+commercial linter's database) writes so that Periscope's source pane, active
 annotation and driver tracing work from that database.
 
 `rtlindex.py <sources or design.xml> -o design.json` writes the same
@@ -31,7 +34,7 @@ example.
   write generate scopes with their index in brackets, as simulators dump them
   (`u_iq.loop_DISP[0].u_slot_encoder`). The first component is the top
   module instance. A dump may add a wrapper scope above it (Verilator's
-  `TOP`); waveview skips it. When `hier` is empty, waveview walks
+  `TOP`); Periscope skips it. When `hier` is empty, Periscope walks
   `instances` from a top module instead
 
 ## Module

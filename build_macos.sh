@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build dist/waveview.app and dist/waveview for macOS: one program that needs
+# Build dist/periscope.app and dist/periscope for macOS: one program that needs
 # no Python, Verilator or C compiler on the Mac it runs on. Run on a Mac with
 # the Xcode command line tools and python3.
 #   helpers:  clang compiles the FST helpers against the GTKWave FST library,
@@ -11,14 +11,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-WORK="${WAVEVIEW_BUILD_DIR:-$ROOT/build/macos}"
+WORK="${PERISCOPE_BUILD_DIR:-${WAVEVIEW_BUILD_DIR:-$ROOT/build/macos}}"
 PY="${PYTHON:-python3}"
 CC="${CC:-cc}"
 VL=verilator-5.040
 VL_SHA256=56c7c46314adfad06dd093b77823bfd9b49ebef72342549f790718199c3e8223
 mkdir -p "$WORK/helpers" "$ROOT/dist"
 
-FST_INC="${WAVEVIEW_FST_SRC:-$(verilator --getenv VERILATOR_ROOT 2>/dev/null || true)/include/gtkwave}"
+FST_INC="${PERISCOPE_FST_SRC:-$(verilator --getenv VERILATOR_ROOT 2>/dev/null || true)/include/gtkwave}"
 if [ ! -f "$FST_INC/fstapi.c" ]; then
     FST_INC="$WORK/$VL/include/gtkwave"
     if [ ! -f "$FST_INC/fstapi.c" ]; then
@@ -51,27 +51,27 @@ cd "$ROOT"
 # --windowed makes the .app bundle (and still leaves the plain binary), with
 # no terminal of its own; --argv-emulation turns a file dropped on the app
 # into an argument, like a file dropped on the Windows exe
-"$WORK/pyenv/bin/python" -m PyInstaller --noconfirm --clean --onefile --windowed --argv-emulation --name waveview \
+"$WORK/pyenv/bin/python" -m PyInstaller --noconfirm --clean --onefile --windowed --argv-emulation --name periscope \
     --distpath "$WORK/dist" --workpath "$WORK/work" --specpath "$WORK/work" \
-    --add-data "$ROOT/waveview_ui:waveview_ui" \
+    --add-data "$ROOT/periscope_ui:periscope_ui" \
     --add-data "$ROOT/fstsrv.c:." \
     --add-data "$ROOT/fsdbsrv.cc:." \
     --add-data "$ROOT/rtlindex.py:." \
     --add-data "$ROOT/npi_export.py:." \
     --add-binary "$WORK/helpers/fstsrv:." \
     --add-binary "$WORK/helpers/fst2vcd_mini:." \
-    waveview.py
+    periscope.py
 
 # The bundle's Info.plist: open dumps with it, and no Dock icon or menu bar
 # of its own (the browser window is the application). Then sign it again
 # (ad hoc) since the plist changed.
-"$WORK/pyenv/bin/python" - "$WORK/dist/waveview.app/Contents/Info.plist" <<'EOF'
+"$WORK/pyenv/bin/python" - "$WORK/dist/periscope.app/Contents/Info.plist" <<'EOF'
 import plistlib, sys
 path = sys.argv[1]
 with open(path, "rb") as fh:
     info = plistlib.load(fh)
-info["CFBundleIdentifier"] = "io.github.msyksphinz.waveview"
-info["CFBundleDisplayName"] = "waveview"
+info["CFBundleIdentifier"] = "io.github.msyksphinz.periscope"
+info["CFBundleDisplayName"] = "Periscope"
 info["LSUIElement"] = True
 info["CFBundleDocumentTypes"] = [{
     "CFBundleTypeName": "Simulation waveform dump",
@@ -82,12 +82,12 @@ info["CFBundleDocumentTypes"] = [{
 with open(path, "wb") as fh:
     plistlib.dump(info, fh)
 EOF
-codesign --force --deep --sign - "$WORK/dist/waveview.app"
+codesign --force --deep --sign - "$WORK/dist/periscope.app"
 
 # New files, not overwritten ones: a binary that was run before keeps its
 # validated code signature in the kernel's cache, and new contents under
 # the same inode get killed on launch (and on any mmap) until it is gone.
-rm -rf "$ROOT/dist/waveview.app" "$ROOT/dist/waveview"
-cp -R "$WORK/dist/waveview.app" "$ROOT/dist/waveview.app"
-cp "$WORK/dist/waveview" "$ROOT/dist/waveview"
-ls -ld "$ROOT/dist/waveview.app" "$ROOT/dist/waveview"
+rm -rf "$ROOT/dist/periscope.app" "$ROOT/dist/periscope"
+cp -R "$WORK/dist/periscope.app" "$ROOT/dist/periscope.app"
+cp "$WORK/dist/periscope" "$ROOT/dist/periscope"
+ls -ld "$ROOT/dist/periscope.app" "$ROOT/dist/periscope"

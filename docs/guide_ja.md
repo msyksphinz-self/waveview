@@ -1,6 +1,6 @@
-# waveview: AI と共有するブラウザ波形ビューワ
+# Periscope: AI と共有するブラウザ波形ビューワ
 
-`waveview.py` は GTKWave / Verdi と同じ感覚で操作できる波形ビューワです。
+`periscope.py` は GTKWave / Verdi と同じ感覚で操作できる波形ビューワです。
 ただし画面はブラウザ、データはリモートのビルドサーバ上にあり、
 **表示状態(信号リスト・カーソル・マーカ・ズーム・メモ)をサーバ側で 1 つ持つ**ので、
 人とAIエージェントが同じ画面を同時に操作できます。
@@ -8,7 +8,7 @@
 ```
  リモートサーバ (ダンプがある場所)                 手元の PC
  ┌──────────────────────────────┐             ┌─────────────────┐
- │ waveview.py serve w.fst│◀── HTTP ───▶│ ブラウザ          │
+ │ periscope.py serve w.fst│◀── HTTP ───▶│ ブラウザ          │
  │   共有ビュー状態               │  (ssh -L /  │ GTKWave 風の画面  │
  │   ▲            ▲             │   VS Code)  └─────────────────┘
  │   │ CLI        │ ファイル監視  │
@@ -17,13 +17,13 @@
  └──────────────────────────────┘
 ```
 
-![waveview の画面: AI がメモ・ラベル・マーカを置いた状態](images/waveview.png)
+![Periscope の画面: AI がメモ・ラベル・マーカを置いた状態](images/periscope.png)
 
 ## 起動
 
 ```sh
 # シミュレーションで FST を出す (Verilator なら --trace-fst、他のシミュレータは各自の方法)
-waveview.py serve w.fst            # URL(トークン付き)が表示される
+periscope.py serve w.fst            # URL(トークン付き)が表示される
 ```
 
 - リモートなら `ssh -L 8765:localhost:8765 <host>` でポート転送して URL を開く。
@@ -33,7 +33,7 @@ waveview.py serve w.fst            # URL(トークン付き)が表示される
 - 127.0.0.1 にだけ bind し、全リクエストにランダムトークンを要求する。
   共有サーバでも他ユーザーからは見えない
 - シミュレーションをやり直してダンプが更新されると、表示状態を保ったまま自動で再読み込み
-- 表示状態は `<dump>.waveview.json` に保存され、次回起動時に復元される
+- 表示状態は `<dump>.periscope.json` に保存され、次回起動時に復元される
 - `--gtkw save.gtkw` で GTKWave の保存ファイルを読み込める。ツールバーの `.gtkw` で書き出し
 
 ## 巨大なダンプ: FST はその場で、必要な分だけ読む
@@ -100,23 +100,23 @@ VCD は形式上インデックスがないので先頭から全部読むしか�
 ## Verdi との連携: FSDB と nWave の .rc
 
 ```sh
-waveview.py serve sim.fsdb --rc signal.rc --rtl core/filelist.f
+periscope.py serve sim.fsdb --rc signal.rc --rtl core/filelist.f
 ```
 
 - **FSDB を変換せずにそのまま開ける。** FSDB は Synopsys の非公開フォーマットで、
   読めるのは Verdi 付属のライブラリだけなので、Verdi がインストールされた
   サーバで使う。`fsdbsrv.cc` を Verdi の FsdbReader ライブラリ
   (`$VERDI_HOME/share/FsdbReader` の `ffrAPI.h`, `libnffr`, `libnsys`) で
-  初回に自動ビルドし (`~/.cache/waveview/build/fsdbsrv`)、FST と同じく
+  初回に自動ビルドし (`~/.cache/periscope/build/fsdbsrv`)、FST と同じく
   階層だけ読んで開き、画面に必要な信号・時間範囲だけを読む。Verdi は
   `$VERDI_HOME`、無ければ PATH の `verdi` / `fsdb2vcd` から探す。
-  別の場所でビルドした fsdbsrv は `WAVEVIEW_FSDBSRV` で指定できる
+  別の場所でビルドした fsdbsrv は `PERISCOPE_FSDBSRV` で指定できる
 - **手元の PC から**: `serve build01:/work/sim/w.fsdb` で、サーバの Verdi で
   fsdbsrv をビルドしてサーバ側で動かす (FST の `fstsrv` と同じ仕組み、
-  「Windows から」の節を参照)。サーバ側のビルドは `WAVEVIEW_REMOTE_FSDBSRV`
+  「Windows から」の節を参照)。サーバ側のビルドは `PERISCOPE_REMOTE_FSDBSRV`
   で差し替えられる
 - サーバのログイン環境に `VERDI_HOME` が無い (module load などで都度設定する)
-  場合は、手元で `WAVEVIEW_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"`
+  場合は、手元で `PERISCOPE_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"`
   を設定する。サーバで実行する全コマンドにその環境変数が付く
   (ssh はログインシェルを通さないので、サーバの `~/.bashrc` の export は効かない
   ことがある)
@@ -135,7 +135,7 @@ waveview.py serve sim.fsdb --rc signal.rc --rtl core/filelist.f
     これを使う
   - **名前の索引** (手元の FSDB を wavequery で読むとき、自動): 変数の idcode が
     100 万を超える FSDB は、最初の問い合わせで信号名を
-    `~/.cache/waveview/index` に書き出し (1 信号あたり約 25 バイト、8,400 万信号で
+    `~/.cache/periscope/index` に書き出し (1 信号あたり約 25 バイト、8,400 万信号で
     2GB)、2 回目以降はダンプのスコープだけを読んで名前は索引から探す。
     8,400 万信号の FSDB で、1 回 4 分 → 初回 40 秒・以降 3〜10 秒。
     ダンプが書き換わると (サイズ・更新時刻が変わると) 作り直す。古い索引は
@@ -147,22 +147,22 @@ waveview.py serve sim.fsdb --rc signal.rc --rtl core/filelist.f
   (`-HEX` `-DEC` `-2COMP` `-BIN` `-OCT`)、`cursor` `marker` `zoom` を取り込む。
   階層は末尾一致で探すので、VCS の FSDB (`/tb/u_dut/...`) 用の .rc を
   Verilator の FST (`TOP.tb.u_dut...`) に使うこともできる
-- ツールバーの `.rc` (または `waveview.py rc`) で今の表示を nWave の .rc として
+- ツールバーの `.rc` (または `periscope.py rc`) で今の表示を nWave の .rc として
   書き出せる。Verdi で `File > Restore Signal` すれば同じ信号・カーソル・ズームで開く
 - wavequery / wave2img も同じ仕組みで .fsdb を読める
 
 ## デバッグビューを rc ファイルで渡す (.wvrc)
 
-waveview 独自の rc ファイル (.wvrc) に「見るべき信号」「見るべきタイミング (名前付き
+Periscope 独自のビューファイル (.wvrc) に「見るべき信号」「見るべきタイミング (名前付き
 カーソル)」「矢印とコメント」を書いておくと、そのファイルを渡すだけで同じデバッグ画面が
 開く。バグ報告に添付したり、AI エージェントが調べた結果をファイルで残したりできる。
 
 ```sh
-waveview.py serve --rc bug123.wvrc        # ダンプは rc の dump 行から (dump を引数で渡してもよい)
-waveview.py load bug123.wvrc              # 起動中のビューワに読み込む (--merge で追加)
-waveview.py load -e 'comment flush_valid@1234c "ここ"'   # 1 行だけ追加
-waveview.py save bug123.wvrc              # 今の画面を .wvrc に保存
-waveview.py unmark arrow 0                # 矢印 #0 を消す (番号は look に出る)
+periscope.py serve --rc bug123.wvrc        # ダンプは rc の dump 行から (dump を引数で渡してもよい)
+periscope.py load bug123.wvrc              # 起動中のビューワに読み込む (--merge で追加)
+periscope.py load -e 'comment flush_valid@1234c "ここ"'   # 1 行だけ追加
+periscope.py save bug123.wvrc              # 今の画面を .wvrc に保存
+periscope.py unmark arrow 0                # 矢印 #0 を消す (番号は look に出る)
 ```
 
 書式 (1 行 1 コマンド、シェルと同じクォート、`#` 以降はコメント)。完全な例は
@@ -213,7 +213,7 @@ comment @A+1c "時間軸上のコメント"
 ```bat
 rem 初回だけ: Python 3 (python.org か winget install Python.Python.3.12) と、
 rem サーバへ鍵で入れる ssh (Windows 10 以降は OpenSSH クライアントが標準で入っている)
-tools\waveview.cmd serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --open
+tools\periscope.cmd serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --open
 ```
 
 - `ssh://user@host:port/abs/path` か `user@host:/abs/path` で指定する
@@ -223,18 +223,18 @@ tools\waveview.cmd serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/fi
   サーバ側に置いたまま動く。画面が必要とする信号・時間範囲・要約だけが
   ssh を通り、ssh の圧縮もかかる
 - サーバ側の準備は不要。初回接続時に `fstsrv.c` を ssh で送り、サーバの
-  Verilator の FST ライブラリでビルドして `~/.cache/waveview/wavesrv/` に置く。
+  Verilator の FST ライブラリでビルドして `~/.cache/periscope/wavesrv/` に置く。
   場所は手元で覚えるので、2 回目からは接続 1 本で始まる (消されていたら作り直す)
 - ソース表示: `--rtl host:/path` はサーバ上で `rtlindex.py` を (ssh で送って)
   python3 で実行して索引を作り、ソースペインで開いたファイルだけを取りに行く。
   `--rtl-root` はファイル名を表示する基準のディレクトリ
 - シミュレーションがダンプを書き直すと、ssh 越しに検知して読み直す
 - wavequery も同じ指定で使える: `py tools\wavequery.py find build01:/work/sim/w.fst "rose(flush)"`
-- ssh コマンドは `WAVEVIEW_SSH` で差し替えられる (例 `plink -batch`)。
+- ssh コマンドは `PERISCOPE_SSH` で差し替えられる (例 `plink -batch`)。
   サーバに C コンパイラか Verilator がなければ、別の場所でビルドした fstsrv を
-  `WAVEVIEW_REMOTE_FSTSRV` で指定する
+  `PERISCOPE_REMOTE_FSTSRV` で指定する
 - リモートは FST と FSDB (サーバに Verdi があるとき: `fsdbsrv` を同じ手順で
-  サーバ側にビルドする)。VCD はサーバで waveview を動かす従来の方法 (ssh -L) で見る
+  サーバ側にビルドする)。VCD はサーバで Periscope を動かす従来の方法 (ssh -L) で見る
 
 ## macOS (手元の Mac) から使う
 
@@ -242,7 +242,7 @@ Mac でも同じ。`python3` は Xcode コマンドラインツールに入っ�
 リポジトリをそのまま使える:
 
 ```sh
-python3 waveview.py serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --window
+python3 periscope.py serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --window
 ```
 
 - `--window` は Chrome / Edge / Chromium / Brave をアプリモードで開き、
@@ -252,7 +252,7 @@ python3 waveview.py serve build01:/work/sim/w.fst --rtl build01:/work/proj/rtl/f
   ので、その場合は下のスタンドアロン版 (ヘルパー同梱) を使う。
   リモートの FST はサーバ側でビルドするので手元には何も要らない
 
-### スタンドアロン版 `waveview.app`
+### スタンドアロン版 `periscope.app`
 
 Python も Verilator も C コンパイラも要らない。ダブルクリックするとウィンドウが
 開くので、**Open…** で This Mac か `~/.ssh/config` のホストを選び、Connect
@@ -262,13 +262,13 @@ Python も Verilator も C コンパイラも要らない。ダブルクリッ�
 (Verdi のあるサーバ上の FSDB はサーバ側で読む)。
 
 - 署名 (公証) はしていないので、初回は右クリック → 開く、または
-  `xattr -dr com.apple.quarantine waveview.app`
+  `xattr -dr com.apple.quarantine periscope.app`
 - ウィンドウに端末はないので、ssh は鍵 (パスフレーズ付きなら ssh-agent) で
   入れるようにし、ホスト鍵は一度端末から接続して受け入れておく
-- `dist/waveview` は同じものをコマンドとして使う形:
-  `./waveview serve w.fst --open`、`./waveview add '*commit*'` など
+- `dist/periscope` は同じものをコマンドとして使う形:
+  `./periscope serve w.fst --open`、`./periscope add '*commit*'` など
 - 作り方: Mac で `./build_macos.sh` (Xcode コマンドラインツールと python3 が
-  あればよい)。結果は `dist/waveview.app` と `dist/waveview`。ビルドした
+  あればよい)。結果は `dist/periscope.app` と `dist/periscope`。ビルドした
   Mac の CPU (Apple silicon / Intel) 向けになる
 
 ## 画面と操作 (GTKWave / Verdi nWave 準拠)
@@ -307,7 +307,7 @@ Python も Verilator も C コンパイラも要らない。ダブルクリッ�
 **信号が何百万もある FSDB** (既定 100 万以上、`WAVE_INDEX_MIN` で変更) は、名前を
 全部手元に持たずに**名前索引**で扱う。初回に fsdbsrv がサーバ側で索引ファイル
 (信号あたり約 25 バイト、大きなスコープの位置と大きさの表つき) を書き、リモートなら
-それを一度だけ手元に取り寄せて `~/.cache/waveview/index/` に置く
+それを一度だけ手元に取り寄せて `~/.cache/periscope/index/` に置く
 (1,740 万信号で 415 MB、初回 1 分、2 回目からは 10 秒ほどで開く)。
 ブラウザの階層ツリーは開いたスコープだけをその場で読み (各ノードに配下の信号数)、
 信号リストのフィルタはサーバの索引を検索する (glob、500 件まで)。
@@ -337,22 +337,22 @@ Python も Verilator も C コンパイラも要らない。ダブルクリッ�
 - 箱クリックでそのスコープを選択、ダブルクリックで中へ、右クリックでモジュール
   定義 / インスタンス化箇所へ (ソースペイン)。線をクリックするとその束の信号を
   波形に追加。`#diagram=<scope>` を URL に付けると起動時に開く
-- AI からは `waveview.py diagram <scope>` (または `--json`) で同じ内容を文字で読める
+- AI からは `periscope.py diagram <scope>` (または `--json`) で同じ内容を文字で読める
 - **Treemap** (ヘッダの切り替え、または `#treemap`): スコープ配下の階層全体を、各スコープを
   配下の信号数 (切り替えでスコープ数・ソース行数) に比例した面積で入れ子に描く。
   同じモジュールは同じ色なので、繰り返しのインスタンス (ch0 / ch1 など) がひと目で分かる。
   クリックでその階層へズーム、ダブルクリックでそのスコープのブロック図、右クリックで
-  ソース。AI からは `waveview.py tree <scope> --depth N` で同じ数字が読める
+  ソース。AI からは `periscope.py tree <scope> --depth N` で同じ数字が読める
 - **名前から判定できなかった束 (`?`、斜体)** には名前を付けられる。束を右クリック →
   「Name …」で手で付けるか、「Ask AI what … is」(ヘッダの「Ask AI to name interfaces」
   なら未判定の束をまとめて) でエージェントに送る。エージェントは信号とソースを見て
-  `waveview.py label <scope> <box/bundle> "説明"` で返し、図にすぐ反映される。
-  名前は表示状態と一緒に保存される (`<dump>.waveview.json`)
+  `periscope.py label <scope> <box/bundle> "説明"` で返し、図にすぐ反映される。
+  名前は表示状態と一緒に保存される (`<dump>.periscope.json`)
 
 ## ソース表示: Active Annotation とドライバの追跡 (Verdi nTrace 風)
 
 ```sh
-waveview.py serve w.fst --rtl core/filelist.f --rtl core/tb/top
+periscope.py serve w.fst --rtl core/filelist.f --rtl core/tb/top
 ```
 
 `--rtl` に filelist (.f)・ファイル・ディレクトリを渡すと RTL を索引する
@@ -366,7 +366,7 @@ waveview.py serve w.fst --rtl core/filelist.f --rtl core/tb/top
 インスタンス・generate ブロックをたどってソースに対応づける。ソースを編集すると
 自動で索引し直す。
 
-![ソース表示](images/waveview_source.png)
+![ソース表示](images/periscope_source.png)
 
 | 操作 | 動作 |
 |---|---|
@@ -400,12 +400,12 @@ waveview.py serve w.fst --rtl core/filelist.f --rtl core/tb/top
 |---|---|---|
 | filelist / ファイル / ディレクトリ | `rtlindex.py` による構文の近似解析 | 普通の RTL なら十分。マクロ・interface は弱い |
 | `design.xml` (Verilator `--xml-only`) | Verilator がエラボレーションした結果 | 正確。generate 展開・パラメータ違いのモジュール・ポート接続の列位置まで |
-| `design.json` (waveview design 形式) | 任意のツールが書き出したエラボレーション結果 | 書き出し元しだい |
+| `design.json` (Periscope design 形式) | 任意のツールが書き出したエラボレーション結果 | 書き出し元しだい |
 
 ```sh
 # ビルドと同じフラグ・ファイルで --xml-only を付けて Verilator を流す (数秒)
 verilator --xml-only --xml-output design.xml --top-module <tb> <ビルドと同じ -f / +define / ソース>
-waveview.py serve w.fst --rtl design.xml
+periscope.py serve w.fst --rtl design.xml
 ```
 
 ### KDB / simv.daidir について
@@ -413,29 +413,29 @@ waveview.py serve w.fst --rtl design.xml
 Verdi の KDB (vericom の `work.lib++`) や VCS の `simv.daidir` (`-kdb` 付き) も
 エラボレーション済みの設計データベースで、上の表の 2 行目と同じ精度になる。
 どちらも Synopsys の非公開バイナリ形式で、読めるのは Verdi の NPI (Novas Programming
-Interface) だけなので、waveview は `npi_export.py` を Verdi 同梱の Python
+Interface) だけなので、Periscope は `npi_export.py` を Verdi 同梱の Python
 (`$VERDI_HOME/platform/linux64/python-3.11`) と NPI ライブラリで動かして
 **design JSON に書き出し、それを読む**。`--rtl work.lib++` や `--rtl simv.daidir`
-と指定するだけで初回に自動で書き出し (`~/.cache/waveview/design/` にキャッシュ、
+と指定するだけで初回に自動で書き出し (`~/.cache/periscope/design/` にキャッシュ、
 KDB が更新されたら作り直す)、Open ダイアログの Browse… でも `▣ work.lib++` のように
 一覧に出て選べる。
 
 ```sh
 vericom -sv -f filelist.f -top tb          # または vcs -kdb ...  → simv.daidir
-waveview.py serve w.fsdb --rtl work.lib++
-waveview.py serve build01:/work/sim/w.fsdb --rtl build01:/work/sim/work.lib++   # サーバの Verdi で書き出す
+periscope.py serve w.fsdb --rtl work.lib++
+periscope.py serve build01:/work/sim/w.fsdb --rtl build01:/work/sim/work.lib++   # サーバの Verdi で書き出す
 npi_export.py work.lib++ -o design.json    # 手で書き出すとき
 ```
 
 - 必要なもの: Verdi (`VERDI_HOME`、または PATH の `verdi`) と Verdi のライセンス
   (`SNPSLMD_LICENSE_FILE`)。サーバのログイン環境に無ければ手元の
-  `WAVEVIEW_REMOTE_ENV="VERDI_HOME=... SNPSLMD_LICENSE_FILE=..."` で渡す
+  `PERISCOPE_REMOTE_ENV="VERDI_HOME=... SNPSLMD_LICENSE_FILE=..."` で渡す
 - KDB から取るのは、ソースの文字列解析では確実に分からないもの:
   エラボレーション後のインスタンスツリー (generate 展開済み、パラメータの組ごとに
   モジュールを分ける)、各モジュールと宣言・代入文・インスタンス化の実際のファイルと行
   (`` `include `` 先も含む)、ポートの向きと接続。読み出し位置 (loads) だけは
   モジュール範囲のソース文字列から拾う
-- 形式は [waveview_design_format.md](waveview_design_format.md)。別のデータベースからの
+- 形式は [design_format.md](design_format.md)。別のデータベースからの
   exporter も同じ形式を書けばよい
 - VCS でしかエラボレーションできない設計 (UVM・暗号化 IP 入りなど) では、これが
   正確なソース追跡への道になる。Verilator が通る設計なら `verilator --xml-only` で足りる
@@ -443,27 +443,27 @@ npi_export.py work.lib++ -o design.json    # 手で書き出すとき
 AI からは同じことをテキストで行える:
 
 ```sh
-waveview.py src u_rob.r_rob_head            # 宣言とドライバ、各行の信号のカーソル時刻の値
-waveview.py src u_rob.r_rob_head --loads    # 読んでいる側
-waveview.py src u_rob.r_rob_head --open     # ユーザーのソースペインにも表示する
+periscope.py src u_rob.r_rob_head            # 宣言とドライバ、各行の信号のカーソル時刻の値
+periscope.py src u_rob.r_rob_head --loads    # 読んでいる側
+periscope.py src u_rob.r_rob_head --open     # ユーザーのソースペインにも表示する
 rtlindex.py core/filelist.f core/tb/top --trace TOP.tb_scariv_top.u_dut.w_rob_head
 ```
 
 ## AI エージェントとの連携
 
 エージェント (や任意のシェル) から CLI で同じ画面を操作できる。実行中のサーバは
-`~/.cache/waveview/server/` から自動で見つけるので、ポートやトークンの指定は要らない。
+`~/.cache/periscope/server/` から自動で見つけるので、ポートやトークンの指定は要らない。
 
 ```sh
-waveview.py look            # 今ユーザーが見ている画面をテキストで (値・カーソル・マーカ)
-waveview.py add '*u_rob.commit_*'
-waveview.py goto --cycle 1234 --span 40
-waveview.py annotate --cycle 1230 "mispredict"
-waveview.py note "flush は 1230 の BRU mispredict が原因"
-waveview.py find 'rose(flush_valid)'
-waveview.py inbox --wait 600   # ユーザーの「Send to AI」を待つ
-waveview.py load -e 'cursor A 1230c "mispredict"' -e 'arrow mispredict@A -> flush_valid@A+4c "原因"'
-waveview.py save findings.wvrc # 調べた結果を rc ファイルとして残す
+periscope.py look            # 今ユーザーが見ている画面をテキストで (値・カーソル・マーカ)
+periscope.py add '*u_rob.commit_*'
+periscope.py goto --cycle 1234 --span 40
+periscope.py annotate --cycle 1230 "mispredict"
+periscope.py note "flush は 1230 の BRU mispredict が原因"
+periscope.py find 'rose(flush_valid)'
+periscope.py inbox --wait 600   # ユーザーの「Send to AI」を待つ
+periscope.py load -e 'cursor A 1230c "mispredict"' -e 'arrow mispredict@A -> flush_valid@A+4c "原因"'
+periscope.py save findings.wvrc # 調べた結果を rc ファイルとして残す
 ```
 
 - エージェントの操作は即座にブラウザに反映され、ステータスバーに `agent: goto` のように出る
@@ -480,7 +480,7 @@ HTTP API (`/api/cmd`, `/api/snapshot`, `/api/wave`, `/api/events` など) も
 ## テスト
 
 ```sh
-waveview.py selftest
+periscope.py selftest
 wavequery.py --selftest
 rtlindex.py --selftest
 ```

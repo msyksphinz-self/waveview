@@ -17,7 +17,7 @@ runs at memory speed, and only the lines found are looked at in Python. A
 pattern with no literal piece, or one that names a scope near the top, still
 walks most of the file.
 
-The index is kept under ~/.cache/waveview/index (WAVE_INDEX_DIR moves it),
+The index is kept under ~/.cache/periscope/index (WAVE_INDEX_DIR moves it),
 keyed on the dump's path, size and modification time. About 25 bytes per
 signal: 2 GB for 84 million signals.
 """
@@ -58,7 +58,7 @@ def base_dir():
     if d:
         return d
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "waveview", "index")
+    return os.path.join(base, "periscope", "index")
 
 
 class Plan:
@@ -124,7 +124,7 @@ class Plan:
 
 class RemotePlan(Plan):
     """The index of a dump on another machine: the wave server writes the
-    names file there (its home, under .cache/waveview/index-tmp), it is
+    names file there (its home, under .cache/periscope/index-tmp), it is
     brought here once and kept like a local one, keyed on the dump's place,
     size and modification time over there."""
 
@@ -137,11 +137,11 @@ class RemotePlan(Plan):
         key = "%r|%s|%d|%d|%d" % (remote, path, size, mtime, VERSION)
         self.dir = os.path.join(base_dir(), hashlib.sha1(key.encode()).hexdigest()[:20])
         self.tmp = "%s.%d.tmp" % (self.dir, os.getpid())
-        self.server_tmp = ".cache/waveview/index-tmp/%s.%d.names" % (os.path.basename(self.dir), os.getpid())
+        self.server_tmp = ".cache/periscope/index-tmp/%s.%d.names" % (os.path.basename(self.dir), os.getpid())
 
     def index_arg(self):
         # a path relative to the server's home, where ssh commands start
-        self.remote.run("mkdir -p .cache/waveview/index-tmp", timeout=60)
+        self.remote.run("mkdir -p .cache/periscope/index-tmp", timeout=60)
         return self.server_tmp
 
     def fetch(self):
@@ -178,7 +178,7 @@ class NameIndex:
         self.fh = open(os.path.join(dirpath, "names"), "rb")
         self.m = mmap.mmap(self.fh.fileno(), 0, access=mmap.ACCESS_READ)
         if self.m[: len(MAGIC)] != MAGIC:
-            raise ValueError("%s is not a waveview name index" % dirpath)
+            raise ValueError("%s is not a Periscope name index" % dirpath)
         self.width_of = {}  # code -> width, of the signals handed out
         self.scope_of = {}  # code -> number of the scope that declares it
         self._exact = {}

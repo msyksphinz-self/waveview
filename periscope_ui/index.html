@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>waveview</title>
+<title>Periscope</title>
 <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
 <div id="toolbar">
-  <span id="title">waveview</span>
+  <span id="title">Periscope</span>
   <button id="b-open" title="Open a waveform, here or on a server over ssh (o with Ctrl)">Open…</button>
   <span class="sep"></span>
   <button id="b-fit" title="Zoom fit (f)">Fit</button>
@@ -27,8 +27,8 @@
   <button id="b-ask" class="primary" title="Send the current view and a message to the AI agent">Send to AI</button>
   <a id="b-gtkw" class="btn" href="/api/export.gtkw" title="Save the signal list as a GTKWave save file">.gtkw</a>
   <a id="b-rc" class="btn" href="/api/export.rc" title="Save the signal list, cursor and zoom as a Verdi nWave save file">.rc</a>
-  <a id="b-wvrc" class="btn" href="/api/export.wvrc" title="Save the debug view as a waveview rc: signals, cursors, arrows and comments">.wvrc</a>
-  <button id="b-load" title="Open a waveview rc (.wvrc) or Verdi .rc" onclick="document.getElementById('rcfile').click()">Load rc</button>
+  <a id="b-wvrc" class="btn" href="/api/export.wvrc" title="Save the debug view as a Periscope view file: signals, cursors, arrows and comments">.wvrc</a>
+  <button id="b-load" title="Open a Periscope view file (.wvrc) or Verdi .rc" onclick="document.getElementById('rcfile').click()">Load rc</button>
   <input type="file" id="rcfile" accept=".wvrc,.rc,.txt" hidden>
   <button id="b-theme" title="Light / dark">◐</button>
   <button id="b-help" title="Keyboard shortcuts (?)">?</button>
@@ -85,7 +85,7 @@
   <form method="dialog">
     <h3>Send to AI</h3>
     <p class="dim">The agent receives this message together with the current view: signals, cursor, marker, zoom and values.
-      An agent picks it up with <code>waveview.py inbox --wait 600</code>.</p>
+      An agent picks it up with <code>periscope.py inbox --wait 600</code>.</p>
     <textarea id="ask-text" rows="5" placeholder="Why does the flush fire at the cursor?"></textarea>
     <div class="dlgbtns"><button value="cancel">Cancel</button><button id="ask-send" value="send" class="primary">Send</button></div>
   </form>
@@ -130,7 +130,7 @@
     <span id="dg-crumbs"></span>
     <span id="dg-msg" class="dim"></span>
     <span class="grow"></span>
-    <button id="dg-ask" title="Send the interfaces the names did not identify to the AI agent, which names them with `waveview.py label`">Ask AI to name interfaces</button>
+    <button id="dg-ask" title="Send the interfaces the names did not identify to the AI agent, which names them with `periscope.py label`">Ask AI to name interfaces</button>
     <button id="dg-close" title="Close (Esc)">×</button>
   </div>
   <div id="dg-box"><svg id="dg-svg" xmlns="http://www.w3.org/2000/svg"></svg></div>

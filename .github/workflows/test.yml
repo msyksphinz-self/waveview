@@ -18,4 +18,4 @@ jobs:
       - name: Standalone app
         run: ./build_macos.sh
       - name: Self tests of the app
-        run: ./dist/waveview selftest
+        run: ./dist/periscope selftest

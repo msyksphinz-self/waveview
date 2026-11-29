@@ -1,4 +1,4 @@
-// waveview browser UI. Talks to waveview.py; the view state lives on the
+// Periscope browser UI. Talks to periscope.py; the view state lives on the
 // server so that the command line (and an AI agent) can drive it too.
 'use strict';
 
@@ -119,7 +119,7 @@ async function loadSignals() {
   if (S.lazy) await buildTreeLazy(); else buildTree();
   $('st-dump').textContent = `${S.meta.dump}  ·  ${S.meta.signals.toLocaleString()} signals${S.lazy ? ' (indexed)' : ''}  ·  ${S.meta.timescale}`;
   const base = S.meta.dump.split(/[\\/]/).pop();
-  document.title = 'waveview · ' + base;
+  document.title = 'Periscope · ' + base;
   $('title').textContent = base;
 }
 
@@ -446,7 +446,7 @@ function renderRows() {
   if (!S.rows.length) {
     const e = document.createElement('div');
     e.className = 'empty';
-    e.innerHTML = 'No signals yet.<br>Pick a scope on the left and double-click signals, or drag them here.<br>From a shell: <code>waveview.py add \'*valid*\'</code>';
+    e.innerHTML = 'No signals yet.<br>Pick a scope on the left and double-click signals, or drag them here.<br>From a shell: <code>periscope.py add \'*valid*\'</code>';
     names.appendChild(e);
   }
   S.rows.forEach((r, i) => {
@@ -1023,7 +1023,7 @@ function bundleMenu(e, boxName, b) {
   showMenu(e.clientX, e.clientY, items);
 }
 
-// the unidentified bundles of the scope, to the agent: it answers with `waveview.py label`
+// the unidentified bundles of the scope, to the agent: it answers with `periscope.py label`
 function askLabels(keys) {
   const d = DG.data;
   if (!d) return;
@@ -1035,8 +1035,8 @@ function askLabels(keys) {
   const lines = want.map(([k, bd, box]) => `- ${k}: ${bd.signals.join(', ')}${bd.dir ? '  (' + bd.dir + ')' : ''}`);
   const text = `In scope ${d.scope || '(top)'}${d.module ? ' (module ' + d.module + ')' : ''} the block diagram has interface bundles that the signal names did not identify. ` +
     `Tell what each one is (a bus protocol, a custom interface, a group of controls...) from the signals and the source, and name it with:\n` +
-    `  waveview.py label '${d.scope}' <box/bundle> "<what it is>"\n${lines.join('\n')}`;
-  cmd('ask', { text }).then((r) => { if (r) toast(S.state && S.state.listeners > 0 ? 'Asked. The agent is listening.' : 'Asked. No agent is listening now; it will get it from `waveview.py inbox`.'); });
+    `  periscope.py label '${d.scope}' <box/bundle> "<what it is>"\n${lines.join('\n')}`;
+  cmd('ask', { text }).then((r) => { if (r) toast(S.state && S.state.listeners > 0 ? 'Asked. The agent is listening.' : 'Asked. No agent is listening now; it will get it from `periscope.py inbox`.'); });
 }
 
 // labels given while the diagram is open (by the agent) show up at once
@@ -1294,7 +1294,7 @@ function drawNow() {
 }
 
 // ---------------------------------------------------------------------------
-// Debug marks from a waveview rc (.wvrc) or the context menu: named cursors,
+// Debug marks from a Periscope view file (.wvrc) or the context menu: named cursors,
 // arrows between signal transitions, comments on the waveform
 // ---------------------------------------------------------------------------
 
@@ -2081,7 +2081,7 @@ $('askdlg').addEventListener('close', async () => {
   if (!text) return;
   const listening = S.state && S.state.listeners > 0;
   const r = await cmd('ask', { text });
-  if (r) toast(listening ? 'Sent. The agent is listening.' : 'Sent. No agent is listening now; it will get it from `waveview.py inbox`.');
+  if (r) toast(listening ? 'Sent. The agent is listening.' : 'Sent. No agent is listening now; it will get it from `periscope.py inbox`.');
 });
 $('ask-text').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('askdlg').close('send'); }

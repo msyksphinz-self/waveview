@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build dist/waveview.exe, a single file that needs no Python, Verilator or C
+# Build dist/periscope.exe, a single file that needs no Python, Verilator or C
 # compiler on the Windows machine. Run from WSL with a Windows Python on PATH.
 #   Linux side:   Zig cross-compiles the FST helpers, with a static zlib
 #   Windows side: PyInstaller packs Python, the UI and the helpers
@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-WORK="${WAVEVIEW_BUILD_DIR:-$ROOT/build/windows}"
+WORK="${PERISCOPE_BUILD_DIR:-${WAVEVIEW_BUILD_DIR:-$ROOT/build/windows}}"
 ZLIB=zlib-1.3.1
 ZLIB_SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
 FST_INC="$(verilator --getenv VERILATOR_ROOT)/include/gtkwave"
@@ -38,23 +38,23 @@ rm -f "$WORK"/helpers/*.pdb
 
 # PyInstaller runs from a Windows folder: UNC paths into WSL are not reliable
 WIN_TEMP="$(cd /mnt/c && cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -1)"
-PACK="$(wslpath -u "$WIN_TEMP")/waveview_build"
+PACK="$(wslpath -u "$WIN_TEMP")/periscope_build"
 rm -rf "$PACK/src"
 mkdir -p "$PACK/src"
-cp -r "$ROOT"/*.py "$ROOT"/fstsrv.c "$ROOT"/fsdbsrv.cc "$ROOT"/fst2vcd_mini.c "$ROOT"/waveview_ui "$WORK"/helpers/*.exe "$PACK/src/"
+cp -r "$ROOT"/*.py "$ROOT"/fstsrv.c "$ROOT"/fsdbsrv.cc "$ROOT"/fst2vcd_mini.c "$ROOT"/periscope_ui "$WORK"/helpers/*.exe "$PACK/src/"
 cd "$PACK"
 [ -f pyenv/Scripts/python.exe ] || python.exe -m venv pyenv
 pyenv/Scripts/python.exe -m pip -q install pyinstaller
 cd src
-../pyenv/Scripts/python.exe -m PyInstaller --noconfirm --clean --onefile --console --name waveview \
+../pyenv/Scripts/python.exe -m PyInstaller --noconfirm --clean --onefile --console --name periscope \
     --distpath ../dist --workpath ../work --specpath ../work \
-    --add-data "$(wslpath -w "$PACK/src/waveview_ui");waveview_ui" \
+    --add-data "$(wslpath -w "$PACK/src/periscope_ui");periscope_ui" \
     --add-data "$(wslpath -w "$PACK/src/fstsrv.c");." \
     --add-data "$(wslpath -w "$PACK/src/fsdbsrv.cc");." \
     --add-data "$(wslpath -w "$PACK/src/rtlindex.py");." \
     --add-data "$(wslpath -w "$PACK/src/npi_export.py");." \
     --add-binary "$(wslpath -w "$PACK/src/fstsrv.exe");." \
     --add-binary "$(wslpath -w "$PACK/src/fst2vcd_mini.exe");." \
-    waveview.py
-cp "$PACK/dist/waveview.exe" "$ROOT/dist/waveview.exe"
-ls -l "$ROOT/dist/waveview.exe"
+    periscope.py
+cp "$PACK/dist/periscope.exe" "$ROOT/dist/periscope.exe"
+ls -l "$ROOT/dist/periscope.exe"
