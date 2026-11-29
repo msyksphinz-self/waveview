@@ -101,6 +101,32 @@ def registry_dir():
 # ---------------------------------------------------------------------------
 
 
+_MEMBER = re.compile(r"\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(\d+)\s*\])")
+
+
+def member_path(rest):
+    """The member path right after an identifier in the source: ".rn.uop.pc"
+    -> "rn.uop.pc", "[2].valid" -> "[2].valid". A variable index ends it."""
+    out, pos = "", 0
+    while True:
+        m = _MEMBER.match(rest, pos)
+        if not m:
+            return out
+        out += ("." + m.group(1) if out else m.group(1)) if m.group(1) else "[%s]" % m.group(2)
+        pos = m.end()
+
+
+def member_tail(full, name):
+    """What a dump name has after the identifier: tb.u.x.rn.valid, x -> rn.valid."""
+    for m in re.finditer(r"\." + re.escape(name) + r"(?=$|[.\[])", full):
+        return full[m.end():].lstrip(".")
+    return ""
+
+
+def member_matches(tail, path):
+    return tail == path or tail.startswith(path + ".") or tail.startswith(path + "[")
+
+
 class Hub:
     """The loaded dump, the shared view state, and the push channel."""
 
@@ -930,6 +956,18 @@ class Hub:
             for k, ns in self.dump_names(".".join(comps), mod).items():
                 names.setdefault(k, ns)
         v["signals"] = {k: names[k][:64] for k in {i[2] for i in v["idents"] if i[3] in ("signal", "param")} if k in names}
+        # a struct read by member (x.op1, x.rn.uop.pc, x[2].valid): the dump
+        # names of those members too, even past the first 64 of a big struct
+        lines = v["text"].split("\n")
+        for ln, col, name, kind in v["idents"]:
+            if name not in v["signals"] or not 0 < ln <= len(lines):
+                continue
+            path = member_path(lines[ln - 1][col + len(name):])
+            if not path:
+                continue
+            have = set(v["signals"][name])
+            extra = [n for n in names[name] if n not in have and member_matches(member_tail(n, name), path)]
+            v["signals"][name] += extra[:64]
         v["children"] = self.child_scopes(scope, mod)
         up = idx.parent_scope(scope)
         v["parent"] = up[0] if up else None
@@ -2592,6 +2630,13 @@ def run_selftest():
           and len(hub4.state["arrows"]) == 1)
     hub4.apply("unmark", {"kind": "cursors", "name": "A"})
     check("wvrc: unmark", [c["name"] for c in hub4.state["cursors"]] == ["B"])
+    # a struct read by member in the source: the member's dump names
+    check("member: path after an identifier", [member_path(r) for r in (".op1;", " . rn.uop.pc +", "[2].valid", "[i].x", "")]
+          == ["op1", "rn.uop.pc", "[2].valid", "", ""])
+    check("member: tail of a dump name", member_tail("tb.u.x.rn.valid", "x") == "rn.valid"
+          and member_tail("tb.x.u.x2.a", "x2") == "a" and member_tail("tb.u.x[2].v", "x") == "[2].v")
+    check("member: matching", member_matches("rn.uop.pc", "rn.uop") and member_matches("op1", "op1")
+          and not member_matches("op10", "op1"))
     # dividers and blank rows in the signal list
     hub6 = Hub(path, rtl=None)
     hub6.load_wvrc('divider "the bus"\nsignal tb_wave.dut.req\nblank\nsignal tb_wave.dut.data\n')

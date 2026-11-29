@@ -168,6 +168,11 @@ table.keys td { padding: 3px 14px 3px 0; }
 #code .ann { font-size: 10px; line-height: 14px; margin-left: 2px; padding: 0 3px; border-radius: 3px; background: rgba(63, 215, 230, .14); color: var(--ann); vertical-align: 1px; }
 #code .ann.x { color: var(--wx); background: rgba(255, 82, 82, .14); }
 #code .ann.chg { background: rgba(255, 238, 85, .22); color: var(--cursor); }
+/* values under the signals: the line grows by a row per lane (set from JS) */
+#code.ann-below .ln { position: relative; }
+#code.ann-below .ann { position: absolute; margin-left: 0; vertical-align: 0; white-space: pre; }
+#code.ann-below .ann:empty { display: none; }
+#code .ann { cursor: pointer; }
 
 #opendlg { width: min(720px, calc(100vw - 32px)); max-width: none; box-sizing: border-box; }
 .op-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }

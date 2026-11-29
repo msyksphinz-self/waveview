@@ -1990,7 +1990,7 @@ function renderCode() {
       body += deco(text.slice(pos, col));
       const mapped = v.signals[name] ? ' m' : '';
       body += `<span class="id k-${kind}${mapped}" data-n="${esc(name)}" data-k="${kind}">${esc(name)}</span>`;
-      if (mapped) body += `<span class="ann" data-n="${esc(name)}"></span>`;
+      if (mapped) body += `<span class="ann" data-n="${esc(name)}" data-p="${esc(memberPath(text.slice(col + name.length)))}"></span>`;
       pos = col + name.length;
     }
     body += deco(text.slice(pos));
@@ -2082,6 +2082,35 @@ function scrollToLine(line) {
 // active annotation: values at the cursor; a value that changed at this
 // clock edge is highlighted
 let annTimer = null;
+// the member path right after an identifier: ".rn.uop.pc" -> "rn.uop.pc",
+// "[2].valid" -> "[2].valid"; a variable index ends it (same as the server)
+function memberPath(rest) {
+  const re = /^\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(\d+)\s*\])/;
+  let out = '', m;
+  while ((m = re.exec(rest))) {
+    out += m[1] ? (out ? '.' + m[1] : m[1]) : `[${m[2]}]`;
+    rest = rest.slice(m[0].length);
+  }
+  return out;
+}
+// what a dump name has after the identifier: tb.u.x.rn.valid, x -> rn.valid
+function memberTail(full, name) {
+  const m = new RegExp('\\.' + name.replace(/[$]/g, '\\$') + '(?=$|[.[])').exec(full);
+  return m ? full.slice(m.index + m[0].length).replace(/^\./, '') : '';
+}
+const memberIn = (tail, p) => tail === p || tail.startsWith(p + '.') || tail.startsWith(p + '[');
+
+// the dump names one occurrence shows: those of its member (x.op1) when the
+// dump has them, else the whole identifier
+function annNames(name, path) {
+  const all = SRC.view.signals[name] || [];
+  if (path) {
+    const hit = all.filter((n) => memberIn(memberTail(n, name), path));
+    if (hit.length) return { names: hit, path };
+  }
+  return { names: all, path: '' };
+}
+
 function srcAnnot() {
   clearTimeout(annTimer);
   annTimer = setTimeout(async () => {
@@ -2089,49 +2118,85 @@ function srcAnnot() {
     const code = $('code');
     const on = $('src-ann').checked;
     code.querySelectorAll('.ann').forEach((e) => { e.hidden = !on || S.cursor == null; });
-    if (!on || S.cursor == null) return;
+    if (!on || S.cursor == null) { annLayout(); return; }
     const v = SRC.view;
-    const want = [];
-    for (const name of Object.keys(v.signals)) for (const n of v.signals[name].slice(0, 8)) want.push(n);
-    if (!want.length) return;
+    // one entry per identifier and member path shown in the file
+    const keys = new Map();
+    code.querySelectorAll('.ann').forEach((e) => {
+      const k = e.dataset.n + '\u0000' + (e.dataset.p || '');
+      if (!keys.has(k)) keys.set(k, annNames(e.dataset.n, e.dataset.p || ''));
+    });
+    const want = new Set();
+    for (const { names } of keys.values()) for (const n of names.slice(0, 8)) want.add(n);
+    if (!want.size) return;
     const ci = clockInfo();
     const tPrev = S.cursor - (ci && ci.period ? ci.period : 1);
     let now, before;
     try {
       [now, before] = await Promise.all([
-        api('/api/values', { signals: want, t: S.cursor }),
-        api('/api/values', { signals: want, t: tPrev }),
+        api('/api/values', { signals: [...want], t: S.cursor }),
+        api('/api/values', { signals: [...want], t: tPrev }),
       ]);
     } catch (e) { return; }
-    const text = {}, changed = {}, unknown = {};
     const params = new Set(v.idents.filter((i) => i[3] === 'param').map((i) => i[2]));
-    for (const name of Object.keys(v.signals)) {
-      const ns = v.signals[name].slice(0, 8);
+    const out = new Map();
+    for (const [k, { names, path }] of keys) {
+      const name = k.split('\u0000')[0];
       const parts = [];
       let chg = false, xx = false;
-      for (const n of ns) {
+      for (const n of names.slice(0, 8)) {
         const bits = now.values[n];
         if (bits == null) continue;
-        // element / field part after the identifier: [0], .valid, gen_x[1]...
-        const at = n.lastIndexOf('.' + name);
-        const tail = at >= 0 ? n.slice(at + 1 + name.length).replace(/^\./, '') : '';
-        const label = tail ? tail + '=' : '';
+        // what is left after the member the code names: [0], .valid, gen_x[1]...
+        let tail = memberTail(n, name);
+        if (path) tail = tail.slice(path.length).replace(/^\./, '');
         // parameters read better in decimal
-        parts.push(label + fmtVal(bits, bits.length, params.has(name) ? 'dec' : 'hex'));
+        parts.push((tail ? tail + '=' : '') + fmtVal(bits, bits.length, params.has(name) ? 'dec' : 'hex'));
         if (before.values[n] !== bits) chg = true;
         if (/[xz]/.test(bits)) xx = true;
       }
-      if (v.signals[name].length > 8) parts.push('…');
+      if (names.length > 8) parts.push('…');
       let t = parts.join(' ');
       if (t.length > 48) t = t.slice(0, 47) + '…';
-      text[name] = t; changed[name] = chg; unknown[name] = xx;
+      out.set(k, { t, chg, xx });
     }
     code.querySelectorAll('.ann').forEach((e) => {
-      const n = e.dataset.n;
-      e.textContent = text[n] || '';
-      e.className = 'ann' + (unknown[n] ? ' x' : changed[n] ? ' chg' : '');
+      const r = out.get(e.dataset.n + '\u0000' + (e.dataset.p || '')) || { t: '' };
+      e.textContent = r.t;
+      e.className = 'ann' + (r.xx ? ' x' : r.chg ? ' chg' : '');
     });
+    annLayout();
   }, 40);
+}
+
+// "below": each value sits under the start of its signal. Values that would
+// overlap on one line go to the next lane down, and the line grows to hold them.
+const ANN_LANE = 14;
+function annPos() { try { return localStorage.getItem('wv-ann-pos') || 'below'; } catch (e) { return 'below'; } }
+function annLayout() {
+  const code = $('code');
+  const below = annPos() === 'below';
+  code.classList.toggle('ann-below', below);
+  for (const ln of code.querySelectorAll('.ln')) {
+    const anns = [...ln.querySelectorAll('.ann')];
+    if (!anns.length) continue;
+    if (!below) {
+      ln.style.paddingBottom = '';
+      for (const a of anns) { a.style.left = ''; a.style.top = ''; }
+      continue;
+    }
+    const lanes = [];  // right edge of the last value in each lane
+    for (const a of anns) {
+      if (a.hidden || !a.textContent) continue;
+      const x = a.previousElementSibling.offsetLeft;
+      let k = lanes.findIndex((r) => r <= x);
+      if (k < 0) { k = lanes.length; lanes.push(0); }
+      a.style.left = x + 'px';
+      a.style.top = (18 + k * ANN_LANE) + 'px';
+      lanes[k] = x + a.offsetWidth + 6;
+    }
+    ln.style.paddingBottom = lanes.length ? (lanes.length * ANN_LANE + 2) + 'px' : '';
+  }
 }
 
 // tracing
@@ -2225,11 +2290,30 @@ function srcSignalNames(name) {
   return (v && v.signals[name]) || [];
 }
 
-function addFromSource(name) {
-  const names = srcSignalNames(name);
+// the member an identifier in the code is read through (x.op1 -> "op1"), from its value box
+function idPath(id) {
+  const a = id && id.nextElementSibling;
+  return a && a.classList.contains('ann') ? a.dataset.p || '' : '';
+}
+function addFromSource(name, path) {
+  const names = (path ? annNames(name, path).names : srcSignalNames(name)).slice(0, 64);
   if (!names.length) { toast(`${name} is not in the dump`); return; }
-  addRows(names.slice(0, 64));
-  toast(`Added ${Math.min(64, names.length)} signal${names.length > 1 ? 's' : ''}`);
+  const have = new Set(S.rows.map((r) => r.name));
+  const fresh = names.filter((n) => !have.has(n));
+  addRows(fresh);
+  // select the rows and bring them into view: appended at the end of a long list they are off screen
+  S.selected = new Set(names);
+  S.anchor = S.rows.findIndex((r) => S.selected.has(r.name));
+  renderRows(); pushSelect();
+  scrollRowIntoView(S.anchor);
+  toast(fresh.length ? `Added ${fresh.length} signal${fresh.length > 1 ? 's' : ''}` + (fresh.length < names.length ? `, ${names.length - fresh.length} already shown` : '')
+    : `${name} is already in the waveform (selected)`);
+}
+function scrollRowIntoView(i) {
+  if (i == null || i < 0) return;
+  const box = $('lists'), H = box.clientHeight;
+  const y = i * ROW;
+  if (y < box.scrollTop || y + ROW > box.scrollTop + H - RULER) box.scrollTop = Math.max(0, y - H / 3);
 }
 
 async function enterInstance(inst) {
@@ -2247,20 +2331,26 @@ async function enterInstance(inst) {
 }
 
 const codeEl = $('code');
+// the identifier a click is on; a value box (active annotation) stands for the identifier it belongs to
+function srcIdAt(target) {
+  const a = target.closest('.ann');
+  if (a) return a.previousElementSibling && a.previousElementSibling.classList.contains('id') ? a.previousElementSibling : null;
+  return target.closest('.id');
+}
 codeEl.addEventListener('click', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   const name = id.dataset.n;
-  if (e.ctrlKey || e.metaKey) { if (id.dataset.k === 'signal') addFromSource(name); return; }
+  if (e.ctrlKey || e.metaKey) { if (id.dataset.k === 'signal') addFromSource(name, idPath(id)); return; }
   SRC.sel = name;
   SRC.line = +id.closest('.ln').dataset.l;
   markLines(); renderCrumbs();
 });
 codeEl.addEventListener('auxclick', (e) => {
   if (e.button !== 1) return;
-  const id = e.target.closest('.id'); if (id && id.dataset.k === 'signal') { e.preventDefault(); addFromSource(id.dataset.n); }
+  const id = srcIdAt(e.target); if (id && id.dataset.k === 'signal') { e.preventDefault(); addFromSource(id.dataset.n, idPath(id)); }
 });
 codeEl.addEventListener('dblclick', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   window.getSelection()?.removeAllRanges();
   const name = id.dataset.n, k = id.dataset.k;
   if (k === 'instance') enterInstance(name);
@@ -2271,14 +2361,16 @@ codeEl.addEventListener('dblclick', (e) => {
   } else if (k === 'signal') traceFrom(SRC.scope, name, e.shiftKey);
 });
 codeEl.addEventListener('contextmenu', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   e.preventDefault();
   const name = id.dataset.n, k = id.dataset.k;
   const items = [];
   if (k === 'signal') {
     items.push({ label: 'Trace drivers', fn: () => traceFrom(SRC.scope, name, false) });
     items.push({ label: 'Trace loads', fn: () => traceFrom(SRC.scope, name, true) });
-    items.push({ label: 'Add to waveform', fn: () => addFromSource(name) });
+    const p = idPath(id);
+    if (p) items.push({ label: `Add ${name}.${p} to waveform`, fn: () => addFromSource(name, p) });
+    items.push({ label: p ? `Add all of ${name} to waveform` : 'Add to waveform', fn: () => addFromSource(name) });
     items.push(null);
     items.push({ label: 'Ask AI about this signal…', fn: () => openAsk(`What drives ${SRC.scope}.${name} and why does it have this value at the cursor?`) });
   }
@@ -2295,6 +2387,11 @@ $('b-src').onclick = () => {
 };
 $('src-close').onclick = () => showSrcPane(false);
 $('src-ann').onchange = srcAnnot;
+$('src-ann-pos').value = annPos();
+$('src-ann-pos').onchange = () => {
+  try { localStorage.setItem('wv-ann-pos', $('src-ann-pos').value); } catch (e) { /* ignore */ }
+  annLayout();
+};
 function srcHist(d) {
   const n = SRC.hpos + d;
   if (n < 0 || n >= SRC.hist.length) return;

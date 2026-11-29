@@ -58,7 +58,10 @@
     <input id="src-find" spellcheck="false" placeholder="find in file  (Ctrl+F here · Enter next · Shift+Enter prev)" title="Search the text of the file shown. Enter: next match, Shift+Enter: previous, Esc: clear">
     <span id="src-find-n" class="dim"></span>
     <span id="src-file" class="dim"></span>
-    <label class="chk" title="Show the value at the cursor next to each signal"><input type="checkbox" id="src-ann" checked> Active annotation</label>
+    <label class="chk" title="Show the value at the cursor at each signal"><input type="checkbox" id="src-ann" checked> Active annotation</label>
+    <select id="src-ann-pos" title="Where the values go: under each signal (the code keeps its layout) or right after it">
+      <option value="below">below</option><option value="beside">beside</option>
+    </select>
     <button id="src-close" title="Close (S)">×</button>
   </div>
   <div id="srcbody">
