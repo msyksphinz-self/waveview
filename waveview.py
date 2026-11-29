@@ -159,6 +159,8 @@ class Hub:
         self.wave = wq.load(self.dump_path, scope=self.scope, index=False)
         self.gen = 1
         self.mtime = self._stamp()
+        self.traffic_base = dict(remote.TRAFFIC)  # ssh commands before this dump
+        self.traffic_old = [0, 0, 0, 0]  # rx, tx, requests, wire of the readers a reload replaced
         self.subscribers = []
         self.inbox = []
         self.inbox_cv = threading.Condition(self.lock)
@@ -887,6 +889,26 @@ class Hub:
                                                                time.time() - t0)
         sys.stderr.write("waveview: source index: %s\n" % self.src_status)
 
+    def traffic(self):
+        """How much has been read to show this dump, next to its size: what
+        the wave server sent (for a remote dump, what came over ssh, before
+        ssh's own compression) and the ssh commands (file reads, builds)."""
+        w = self.wave
+        lazy = hasattr(w, "rx")
+        far = remote.is_remote(self.dump_path)
+        rx = self.traffic_old[0] + getattr(w, "rx", 0)
+        tx = self.traffic_old[1] + getattr(w, "tx", 0)
+        reqs = self.traffic_old[2] + getattr(w, "reqs", 0)
+        wire = self.traffic_old[3] + getattr(w, "wire", 0)
+        if far:
+            rx += remote.TRAFFIC["rx"] - self.traffic_base["rx"]
+            tx += remote.TRAFFIC["tx"] - self.traffic_base["tx"]
+            reqs += remote.TRAFFIC["runs"] - self.traffic_base["runs"]
+            wire += remote.TRAFFIC["wire"] - self.traffic_base["wire"]
+        return {"remote": far, "host": remote.parse(self.dump_path)[0].host if far else None,
+                "lazy": lazy, "dump_size": self.mtime[0], "rx": rx, "tx": tx, "requests": reqs,
+                "wire": wire if far else None}
+
     def _stamp(self):
         stamp = getattr(self.wave, "stamp", None)
         if stamp is not None:
@@ -1452,6 +1474,7 @@ class Hub:
                                   "to": dict(a["to"], cycle=cyc(a["to"]["time"]))}) for a in st.get("arrows", [])],
             "comments": [dict(c, cycle=cyc(c["time"])) for c in st.get("comments", [])],
             "source": st.get("source"),
+            "traffic": self.traffic(),
             "signals": [],
         }
         for s in st["signals"]:
@@ -1504,6 +1527,7 @@ class Hub:
                     wave.close()
                     return
                 old, self.wave = self.wave, wave
+                self.traffic_old = [a + getattr(old, k, 0) for a, k in zip(self.traffic_old, ("rx", "tx", "reqs", "wire"))]
                 old.close()
                 if self.src is not None:
                     self.src.place_roots([s.name for s in wave.signals])
@@ -1636,6 +1660,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._events()
             if path == "/api/meta":
                 return self._send(200, hub.meta())
+            if path == "/api/traffic":
+                return self._send(200, hub.traffic())
             if path == "/api/state":
                 with hub.lock:
                     return self._send(200, hub.public_state())
@@ -2049,6 +2075,26 @@ class Client:
         return self.call("/api/cmd", {"op": op, "args": args, "source": "agent"})
 
 
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def traffic_line(tr):
+    """'182.0 KB of 3.6 GB (0.005%) over ssh from build01, 41 requests'."""
+    if not tr or not tr.get("lazy"):
+        return None
+    size = tr.get("dump_size") or 0
+    n = tr["wire"] if tr.get("remote") and tr.get("wire") is not None else tr["rx"]
+    share = " (%.3g%%)" % (100.0 * n / size) if size else ""
+    if tr.get("remote"):
+        return "~%s over ssh from %s (%s before ssh compression) for a %s dump%s, %d requests" % (
+            human_bytes(n), tr["host"], human_bytes(tr["rx"]), human_bytes(size), share, tr["requests"])
+    return "%s read in place from a %s dump%s, %d requests" % (human_bytes(n), human_bytes(size), share, tr["requests"])
+
+
 def print_snapshot(snap, radix="hex"):
     def tc(d):
         if d["time"] is None:
@@ -2057,6 +2103,8 @@ def print_snapshot(snap, radix="hex"):
 
     v = snap["view"]
     print("dump    %s  (load #%d)" % (snap["dump"], snap["gen"]))
+    if traffic_line(snap.get("traffic")):
+        print("data    %s" % traffic_line(snap["traffic"]))
     print("clock   %s" % snap["clock"])
     print("view    time %s .. %s%s" % (_t(v["t0"]), _t(v["t1"]),
                                         "" if v["c0"] is None else "  cycles %s .. %s" % (v["c0"], v["c1"])))

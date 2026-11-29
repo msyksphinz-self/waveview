@@ -248,6 +248,7 @@ async function fetchTiles(L, want) {
   finally {
     for (const [name, ks] of Object.entries(want)) for (const k of ks) T.inflight.delete(g + '|' + name + '|' + L + '|' + k);
     renderNet();
+    refreshTraffic();
     draw();
   }
 }
@@ -310,10 +311,41 @@ function edgesInView() {
   return e && e.gen === gen() ? e : null;
 }
 
+function fmtBytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let k = 0;
+  while (n >= 1024 && k < u.length - 1) { n /= 1024; k++; }
+  return k ? n.toFixed(n < 10 ? 2 : 1) + ' ' + u[k] : n + ' B';
+}
+// How little of the dump has been read: what the wave server sent (over ssh
+// for a remote dump) against the dump's size. Asked for after data arrives,
+// and now and then for what an agent's queries read.
+let TRAFFIC = null, trafficTimer = null;
+function refreshTraffic() {
+  clearTimeout(trafficTimer);
+  trafficTimer = setTimeout(async () => {
+    try { TRAFFIC = await api('/api/traffic'); } catch (e) { return; }
+    renderNet();
+  }, 300);
+}
+setInterval(() => { if (!document.hidden && S.meta) refreshTraffic(); }, 5000);
 function renderNet() {
-  const kb = T.bytes / 1024;
-  const size = kb < 1024 ? kb.toFixed(1) + ' KB' : (kb / 1024).toFixed(2) + ' MB';
-  $('st-net').textContent = `↓ ${size} · ${T.reqs} req · ${T.cache.size} tiles cached` + (T.inflight.size ? ` · loading ${T.inflight.size}` : '');
+  const el = $('st-net');
+  const tiles = `${T.cache.size} tiles cached` + (T.inflight.size ? ` · loading ${T.inflight.size}` : '');
+  const tr = TRAFFIC;
+  if (!tr || !tr.lazy) {
+    el.textContent = `↓ ${fmtBytes(T.bytes)} · ${T.reqs} req · ${tiles}`;
+    return;
+  }
+  const n = tr.remote && tr.wire != null ? tr.wire : tr.rx;
+  const pct = tr.dump_size ? 100 * n / tr.dump_size : 0;
+  const share = tr.dump_size ? ` (${pct < 0.001 ? '<0.001' : pct < 1 ? pct.toPrecision(2) : pct.toFixed(1)}%)` : '';
+  el.textContent = (tr.remote ? `ssh ↓ ~${fmtBytes(n)}` : `read ${fmtBytes(n)}`) + ` of ${fmtBytes(tr.dump_size)} dump${share} · ${tr.requests} req · ${tiles}`;
+  el.title = (tr.remote
+    ? `Over ssh from ${tr.host}: about ${fmtBytes(n)} on the wire (${fmtBytes(tr.rx)} before ssh's compression; ` +
+      `the wire figure is estimated with the same zlib), in ${tr.requests} requests. The ${fmtBytes(tr.dump_size)} dump stays on the server.`
+    : `The wave reader returned ${fmtBytes(n)} in ${tr.requests} requests from a ${fmtBytes(tr.dump_size)} dump read in place.`) +
+    `\nTo this browser: ${fmtBytes(T.bytes)} of tiles in ${T.reqs} requests.`;
 }
 
 let valTimer = null;
@@ -328,6 +360,7 @@ function fetchValues() {
     } catch (e) { S.vals = {}; }
     renderValues();
     renderReadout();
+    refreshTraffic();
     if (SRC.open) srcAnnot();
   }, 30);
 }

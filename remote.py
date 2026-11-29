@@ -35,12 +35,18 @@ import re
 import shlex
 import subprocess
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 class RemoteError(Exception):
     pass
+
+
+# bytes the ssh commands of run() received and sent, over all hosts (the
+# wave server's own traffic is counted by its reader, wavesource.LazyFst)
+TRAFFIC = {"rx": 0, "tx": 0, "runs": 0, "wire": 0}  # wire: rx after ssh -C (zlib), estimated
 
 
 def _own_group():
@@ -110,8 +116,12 @@ class Remote:
         p = subprocess.Popen(self.argv(command, compress=True),
                              stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_own_group())
+        TRAFFIC["runs"] += 1
+        TRAFFIC["tx"] += len(command) + len(data or b"")
         try:
             out, err = p.communicate(data, timeout=timeout)
+            TRAFFIC["rx"] += len(out) + len(err)
+            TRAFFIC["wire"] += len(zlib.compress(out + err, 6))
         except subprocess.TimeoutExpired:
             kill_tree(p)
             raise RemoteError("%s did not answer in %d s: the ssh connection hung (a jump host or the network?). "
