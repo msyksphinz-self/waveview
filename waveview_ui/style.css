@@ -82,6 +82,11 @@ input:focus, textarea:focus { border-color: var(--accent); }
 #names .r .sc { color: var(--dim); }
 #names .r .rg { color: var(--dim); }
 .r.on { background: var(--rowsel); }
+/* a divider row: a line through the middle, its label on top; a blank row is just empty */
+#names .r.div.line { background-image: linear-gradient(var(--dim), var(--dim)); background-size: 100% 1px; background-position: 0 50%; background-repeat: no-repeat; }
+#names .r.div.line.on { background-color: var(--rowsel); }
+#names .r.div .dl { background: var(--panel); color: var(--dim); font-weight: 600; padding: 0 6px; margin-left: 4px; }
+#names .r.div.on .dl { background: var(--rowsel); }
 .r.dropbefore { border-top: 2px solid var(--accent); }
 .r.dropafter { border-bottom: 2px solid var(--accent); }
 #values .r { text-align: right; }
@@ -164,6 +169,11 @@ table.keys td { padding: 3px 14px 3px 0; }
 #code .ann { font-size: 10px; line-height: 14px; margin-left: 2px; padding: 0 3px; border-radius: 3px; background: rgba(63, 215, 230, .14); color: var(--ann); vertical-align: 1px; }
 #code .ann.x { color: var(--wx); background: rgba(255, 82, 82, .14); }
 #code .ann.chg { background: rgba(255, 238, 85, .22); color: var(--cursor); }
+/* values under the signals: the line grows by a row per lane (set from JS) */
+#code.ann-below .ln { position: relative; }
+#code.ann-below .ann { position: absolute; margin-left: 0; vertical-align: 0; white-space: pre; }
+#code.ann-below .ann:empty { display: none; }
+#code .ann { cursor: pointer; }
 
 #opendlg { width: min(720px, calc(100vw - 32px)); max-width: none; box-sizing: border-box; }
 .op-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }

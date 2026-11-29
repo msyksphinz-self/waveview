@@ -11,6 +11,7 @@ between a person and an AI agent, built for remote development.
     waveview.py serve --rc bug.wvrc      open a saved debug view: signals,
                                          named cursors, arrows, comments
     waveview.py load bug.wvrc | save bug.wvrc   (see waverc.py for the format)
+    waveview.py divider "ROB" | divider --blank   a divider or an empty row in the list
 
 Why it is built this way:
 - The server runs where the dump is (the remote build machine) and needs
@@ -54,10 +55,12 @@ import http.server
 import json
 import os
 import platform
+import posixpath
 import queue
 import re
 import secrets
 import signal as signal_mod
+import socket
 import socketserver
 import subprocess
 import sys
@@ -99,10 +102,48 @@ def registry_dir():
 # ---------------------------------------------------------------------------
 
 
+_MEMBER = re.compile(r"\s*(?:\.\s*([A-Za-z_]\w*)|\[([^\[\]:]*)\])")
+
+
+def member_path(rest):
+    """The member path right after an identifier in the source: ".rn.uop.pc"
+    -> "rn.uop.pc", "[2].valid" -> "[2].valid". An index that is not a
+    number (a genvar in a generate loop: i_wb[w_idx].valid) stands for every
+    element: "[*].valid". A part select ([0 +: BW], [7:0]) ends the path."""
+    out, pos = "", 0
+    while True:
+        m = _MEMBER.match(rest, pos)
+        if not m or (m.group(1) is None and not m.group(2).strip()):
+            return out
+        if m.group(1):
+            out += "." + m.group(1) if out else m.group(1)
+        else:
+            ix = m.group(2).strip()
+            out += "[%s]" % (ix if ix.isdigit() else "*")
+        pos = m.end()
+
+
+def member_tail(full, name):
+    """What a dump name has after the identifier: tb.u.x.rn.valid, x -> rn.valid."""
+    for m in re.finditer(r"\." + re.escape(name) + r"(?=$|[.\[])", full):
+        return full[m.end():].lstrip(".")
+    return ""
+
+
+def _member_re(path):
+    return re.compile(re.escape(path).replace(r"\[\*\]", r"\[\d+\]") + r"(?=$|[.\[])")
+
+
+def member_matches(tail, path):
+    """Whether a dump name's tail is the member, or inside it; [*] is any element."""
+    return bool(_member_re(path).match(tail))
+
+
 class Hub:
     """The loaded dump, the shared view state, and the push channel."""
 
-    def __init__(self, dump_path, gtkw=None, rtl=None, rc=None, scope=None):
+    def __init__(self, dump_path, gtkw=None, rtl=None, rc=None, scope=None, rc_text=None):
+        # rc_text: (text, name) of a .wvrc read elsewhere (over ssh), applied like rc
         self.scope = scope  # only the signals below these scopes are loaded
         if remote.is_remote(dump_path):
             # a dump on another machine: the view state is kept here
@@ -119,13 +160,15 @@ class Hub:
         self.wave = wq.load(self.dump_path, scope=self.scope)
         self.gen = 1
         self.mtime = self._stamp()
+        self.traffic_base = dict(remote.TRAFFIC)  # ssh commands before this dump
+        self.traffic_old = [0, 0, 0, 0]  # rx, tx, requests, wire of the readers a reload replaced
         self.subscribers = []
         self.inbox = []
         self.inbox_cv = threading.Condition(self.lock)
         self.listeners = 0  # agents currently waiting on the inbox
         self.version = 0
         self.state = {
-            "signals": [],  # [{name, radix}]
+            "signals": [],  # [{name, radix}], or a divider / blank row {name: "@div:N", div, label}
             "cursor": None,
             "marker": None,
             "view": None,  # [t0, t1]
@@ -154,15 +197,18 @@ class Hub:
         self.rc_warnings = []
         if gtkw:
             self._load_gtkw(gtkw)
-        if rc:
+        if rc or rc_text:
             self._fix_state()  # a clock, so that the file can count cycles
-            with open(rc, errors="replace") as fh:
-                text = fh.read()
-            if waverc.is_nwave(text):
+            if rc_text:
+                (text, origin), base_dir = rc_text, "."
+            else:
+                with open(rc, errors="replace") as fh:
+                    text = fh.read()
+                origin, base_dir = os.path.basename(rc), os.path.dirname(os.path.abspath(rc))
+            if rc and waverc.is_nwave(text):
                 self._load_rc(rc)
             else:
-                self.rc_warnings = self.load_wvrc(text, base_dir=os.path.dirname(os.path.abspath(rc)),
-                                                  origin=os.path.basename(rc))
+                self.rc_warnings = self.load_wvrc(text, base_dir=base_dir, origin=origin)
                 for w in self.rc_warnings:
                     sys.stderr.write("waveview: %s\n" % w)
         self._fix_state()
@@ -206,7 +252,10 @@ class Hub:
         with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
-                if not line or line[0] in "[*-":
+                if line.startswith("-"):  # a comment trace: a divider, or a blank row
+                    sigs.append(waverc.new_div(sigs, "line" if line[1:].strip() else "blank", line[1:].strip()))
+                    continue
+                if not line or line[0] in "[*":
                     continue
                 if line[0] == "@":
                     try:
@@ -220,7 +269,9 @@ class Hub:
                 name = re.sub(r"\[\d+:\d+\]$", "", line)
                 if name in self.wave.by_name:
                     sigs.append({"name": name, "radix": radix})
-        if sigs:
+        while sigs and waverc.is_div(sigs[-1]) and sigs[-1]["div"] == "blank":
+            sigs.pop()
+        if any(not waverc.is_div(s) for s in sigs):
             self.state["signals"] = sigs
 
     # -- Verdi nWave signal files (.rc) ---------------------------------------
@@ -266,6 +317,11 @@ class Hub:
                             sigs.append({"name": name, "radix": radix})
                         else:
                             missing.append(args[-1])
+                    elif cmd == "addGroup":
+                        # a group starts a divider, labelled unless nWave named it (G1, G2...)
+                        name = line.split(None, 1)[1].strip().strip('"') if len(words) > 1 else ""
+                        if sigs or not re.fullmatch(r"G\d+|", name):
+                            sigs.append(waverc.new_div(sigs, "line", "" if re.fullmatch(r"G\d+", name) else name))
                     elif cmd == "cursor":
                         self.state["cursor"] = float(words[1])
                     elif cmd == "marker" and float(words[1]) > 0:
@@ -274,6 +330,8 @@ class Hub:
                         self.state["view"] = [float(words[1]), float(words[2])]
                 except (ValueError, IndexError):
                     continue
+        while sigs and waverc.is_div(sigs[-1]):  # nWave ends with an empty group
+            sigs.pop()
         if sigs:
             self.state["signals"] = sigs
         if missing:
@@ -299,7 +357,13 @@ class Hub:
             lines.append("marker %f" % st["marker"])
         lines += ["; signal list", 'addGroup "G1"', 'activeDirFile "" "%s"' % self.dump_path]
         flags = {"hex": "-HEX", "dec": "-UNSIGNED -DEC", "sdec": "-2COMP -DEC", "bin": "-BIN", "oct": "-OCT"}
+        groups = 1
         for s in st["signals"]:
+            if waverc.is_div(s):  # nWave has groups, not dividers; a blank row has no equivalent
+                if s.get("div") != "blank":
+                    groups += 1
+                    lines.append('addGroup "%s"' % (s.get("label") or "G%d" % groups).replace('"', "'"))
+                continue
             sig = self.wave.by_name[s["name"]]
             comps = s["name"].split(".")
             if comps[0] == "TOP" and len(comps) > 2:  # Verilator's wrapper scope
@@ -307,7 +371,7 @@ class Hub:
             path = "/" + "/".join(comps) + ("[%d:0]" % (sig.width - 1) if sig.width > 1 else "")
             f = flags.get(s["radix"], "-HEX") + " " if sig.width > 1 else ""
             lines.append("addSignal -h 15 %s%s" % (f, path))
-        lines += ['addGroup "G2"', "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
+        lines += ['addGroup "G%d"' % (groups + 1), "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
         return "\n".join(lines) + "\n"
 
     # -- waveview rc (.wvrc) ----------------------------------------------------
@@ -322,7 +386,7 @@ class Hub:
         st = copy.deepcopy({k: v for k, v in self.state.items() if k != "last"})
         if not merge:
             st.update(cursors=[], arrows=[], comments=[], annotations=[], note=None)
-            if re.search(r"^\s*(signal|add)\s", text, re.M):
+            if re.search(r"^\s*(signal|add|divider|blank)\b", text, re.M):
                 st["signals"] = []
         w = self.wave
         rd = waverc.Reader(w, lambda: wq.Timeline(w, w.by_name[st["clock"]] if st.get("clock") else None),
@@ -342,7 +406,7 @@ class Hub:
         """Drop what the (possibly rebuilt) dump no longer has."""
         w = self.wave
         st = self.state
-        st["signals"] = [s for s in st["signals"] if s.get("name") in w.by_name]
+        st["signals"] = [s for s in st["signals"] if s.get("name") in w.by_name or waverc.is_div(s)]
         if st["clock"] not in w.by_name:
             st["clock"] = None
         if st["clock"] is None:
@@ -575,7 +639,7 @@ class Hub:
         pats = a.get("signals", [])
         drop = set()
         for p in pats if isinstance(pats, list) else [pats]:
-            if p in self.wave.by_name:
+            if p in self.wave.by_name or p.startswith(waverc.DIV_PREFIX):
                 drop.add(p)
             else:
                 drop.update(self._names([p]))
@@ -611,16 +675,46 @@ class Hub:
         elif a.get("index") is not None and 0 <= int(a["index"]) < len(lst):
             del lst[int(a["index"])]
 
+    def op_move_comment(self, a):
+        """Put a comment's box at dx, dy pixels from its point (dragged in the
+        viewer); reset puts it back where the viewer places it."""
+        lst = self.state["comments"]
+        i = int(a.get("index", -1))
+        if not 0 <= i < len(lst):
+            raise wq.QueryError("no comment #%s" % a.get("index"))
+        if a.get("reset"):
+            lst[i].pop("dx", None)
+            lst[i].pop("dy", None)
+        else:
+            lst[i]["dx"], lst[i]["dy"] = int(a["dx"]), int(a["dy"])
+
     def op_set_signals(self, a):
-        sigs = [s for s in a.get("signals", []) if s.get("name") in self.wave.by_name]
-        self.state["signals"] = [{"name": s["name"], "radix": s.get("radix", "hex")} for s in sigs]
+        out = []
+        for s in a.get("signals", []):
+            if waverc.is_div(s):
+                out.append({"name": s["name"], "div": "blank" if s.get("div") == "blank" else "line",
+                            "label": str(s.get("label") or "")})
+            elif s.get("name") in self.wave.by_name:
+                out.append({"name": s["name"], "radix": s.get("radix", "hex")})
+        self.state["signals"] = out
+
+    def op_divider(self, a):
+        """Add a divider (a line with an optional label) or, with blank, an
+        empty row to the signal list: at index, or after the last row."""
+        row = waverc.new_div(self.state["signals"], "blank" if a.get("blank") else "line", a.get("label") or "")
+        pos = a.get("index")
+        if pos is None:
+            self.state["signals"].append(row)
+        else:
+            self.state["signals"].insert(int(pos), row)
+        return {"added": row["name"]}
 
     def op_radix(self, a):
         names = set()
         for p in a.get("signals") or self.state["selected"]:
             names.update([p] if p in self.wave.by_name else self._names([p]))
         for s in self.state["signals"]:
-            if s["name"] in names:
+            if s["name"] in names and not waverc.is_div(s):
                 s["radix"] = a.get("radix", "hex")
 
     def op_select(self, a):
@@ -796,6 +890,26 @@ class Hub:
                                                                time.time() - t0)
         sys.stderr.write("waveview: source index: %s\n" % self.src_status)
 
+    def traffic(self):
+        """How much has been read to show this dump, next to its size: what
+        the wave server sent (for a remote dump, what came over ssh, before
+        ssh's own compression) and the ssh commands (file reads, builds)."""
+        w = self.wave
+        lazy = hasattr(w, "rx")
+        far = remote.is_remote(self.dump_path)
+        rx = self.traffic_old[0] + getattr(w, "rx", 0)
+        tx = self.traffic_old[1] + getattr(w, "tx", 0)
+        reqs = self.traffic_old[2] + getattr(w, "reqs", 0)
+        wire = self.traffic_old[3] + getattr(w, "wire", 0)
+        if far:
+            rx += remote.TRAFFIC["rx"] - self.traffic_base["rx"]
+            tx += remote.TRAFFIC["tx"] - self.traffic_base["tx"]
+            reqs += remote.TRAFFIC["runs"] - self.traffic_base["runs"]
+            wire += remote.TRAFFIC["wire"] - self.traffic_base["wire"]
+        return {"remote": far, "host": remote.parse(self.dump_path)[0].host if far else None,
+                "lazy": lazy, "dump_size": self.mtime[0], "rx": rx, "tx": tx, "requests": reqs,
+                "wire": wire if far else None}
+
     def _stamp(self):
         stamp = getattr(self.wave, "stamp", None)
         if stamp is not None:
@@ -924,6 +1038,18 @@ class Hub:
             for k, ns in self.dump_names(".".join(comps), mod).items():
                 names.setdefault(k, ns)
         v["signals"] = {k: names[k][:64] for k in {i[2] for i in v["idents"] if i[3] in ("signal", "param")} if k in names}
+        # a struct read by member (x.op1, x.rn.uop.pc, x[2].valid): the dump
+        # names of those members too, even past the first 64 of a big struct
+        lines = v["text"].split("\n")
+        for ln, col, name, kind in v["idents"]:
+            if name not in v["signals"] or not 0 < ln <= len(lines):
+                continue
+            path = member_path(lines[ln - 1][col + len(name):])
+            if not path:
+                continue
+            have = set(v["signals"][name])
+            extra = [n for n in names[name] if n not in have and member_matches(member_tail(n, name), path)]
+            v["signals"][name] += extra[:64]
         v["children"] = self.child_scopes(scope, mod)
         up = idx.parent_scope(scope)
         v["parent"] = up[0] if up else None
@@ -1440,7 +1566,7 @@ class Hub:
         st = self.state
         w = self.wave
         tl = self.timeline()
-        names = [s["name"] for s in st["signals"]]
+        names = [s["name"] for s in st["signals"] if not waverc.is_div(s)]
 
         def cyc(t):
             if t is None or not tl.edges:
@@ -1463,9 +1589,13 @@ class Hub:
                                   "to": dict(a["to"], cycle=cyc(a["to"]["time"]))}) for a in st.get("arrows", [])],
             "comments": [dict(c, cycle=cyc(c["time"])) for c in st.get("comments", [])],
             "source": st.get("source"),
+            "traffic": self.traffic(),
             "signals": [],
         }
         for s in st["signals"]:
+            if waverc.is_div(s):
+                snap["signals"].append({"name": s["name"], "div": s.get("div", "line"), "label": s.get("label", "")})
+                continue
             sig = w.by_name[s["name"]]
             row = {"name": s["name"], "width": sig.width, "radix": s["radix"]}
             for key in ("cursor", "marker"):
@@ -1512,6 +1642,7 @@ class Hub:
                     wave.close()
                     return
                 old, self.wave = self.wave, wave
+                self.traffic_old = [a + getattr(old, k, 0) for a, k in zip(self.traffic_old, ("rx", "tx", "reqs", "wire"))]
                 old.close()
                 if self.src is not None:
                     self.src.place_roots([s.name for s in wave.signals])
@@ -1547,6 +1678,12 @@ class Hub:
         flags = {"hex": "22", "dec": "24", "sdec": "424", "bin": "28", "oct": "30"}
         current = None
         for s in self.state["signals"]:
+            if waverc.is_div(s):  # a comment trace; "-" alone is a blank row
+                if current != "200":
+                    lines.append("@200")
+                    current = "200"
+                lines.append("-" + ("" if s.get("div") == "blank" else s.get("label", "")))
+                continue
             sig = self.wave.by_name[s["name"]]
             f = flags.get(s["radix"], "22") if sig.width > 1 else "28"
             if f != current:
@@ -1638,6 +1775,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._events()
             if path == "/api/meta":
                 return self._send(200, hub.meta())
+            if path == "/api/traffic":
+                return self._send(200, hub.traffic())
             if path == "/api/state":
                 with hub.lock:
                     return self._send(200, hub.public_state())
@@ -1745,18 +1884,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _open_dump(self, body):
         """Load the dump first: if that fails, the current view stays."""
         host, path, rtl = body.get("host") or "", body["path"], (body.get("rtl") or "").strip()
+        rc = rc_text = None
         if host:
             r = opener.remote_for(host)
             if not path.startswith("/") or (rtl and not rtl.startswith("/")):
                 raise wq.QueryError("paths on the server must be absolute")
             base = "ssh://%s%s" % (r.host, ":%s" % r.port if r.port else "")
+            if path.lower().endswith(".wvrc"):
+                text = r.read_files([path]).get(path)
+                if text is None:
+                    raise wq.QueryError("cannot read %s on %s" % (path, host))
+                rc_text = (text, posixpath.basename(path))
+                try:
+                    dump = waverc.remote_dump_of(text, base, posixpath.dirname(path))
+                except waverc.RcError as exc:
+                    raise wq.QueryError("%s: %s" % (path, exc))
             path, rtl = base + path, base + rtl if rtl else ""
+        elif path.lower().endswith(".wvrc"):
+            rc = path
+            try:
+                with open(path, errors="replace") as fh:
+                    dump = waverc.dump_of(fh.read(), os.path.dirname(os.path.abspath(path)))
+            except OSError as exc:
+                raise wq.QueryError("cannot read %s: %s" % (path, exc.strerror or exc))
+        if rc or rc_text:
+            if dump is None:
+                raise wq.QueryError("%s has no 'dump' line to say which waveform it is for; open the waveform, "
+                                    "then apply the view with Load rc" % path)
+            path = dump
         scope = [s.strip() for s in (body.get("scope") or "").replace(",", " ").split() if s.strip()] or None
         if not Handler.opening.acquire(blocking=False):
             return self._send(409, {"error": "another dump is being opened"})
         try:
             try:
-                new = Hub(path, rtl=[rtl] if rtl else None, scope=scope)
+                new = Hub(path, rtl=[rtl] if rtl else None, rc=rc, rc_text=rc_text, scope=scope)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise wq.QueryError("cannot open %s: %s" % (path, exc))
             except wavesource.TooManySignals as exc:
@@ -1843,7 +2004,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets a second viewer bind a port another one is
+    # still serving, and the browser then reaches the old one (wrong token).
+    # Ask for the port exclusively there, so the next free port is taken.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         # a browser that went away is normal (on Windows it shows as a reset)
@@ -2044,6 +2213,26 @@ class Client:
         return self.call("/api/cmd", {"op": op, "args": args, "source": "agent"})
 
 
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def traffic_line(tr):
+    """'182.0 KB of 3.6 GB (0.005%) over ssh from build01, 41 requests'."""
+    if not tr or not tr.get("lazy"):
+        return None
+    size = tr.get("dump_size") or 0
+    n = tr["wire"] if tr.get("remote") and tr.get("wire") is not None else tr["rx"]
+    share = " (%.3g%%)" % (100.0 * n / size) if size else ""
+    if tr.get("remote"):
+        return "~%s over ssh from %s (%s before ssh compression) for a %s dump%s, %d requests" % (
+            human_bytes(n), tr["host"], human_bytes(tr["rx"]), human_bytes(size), share, tr["requests"])
+    return "%s read in place from a %s dump%s, %d requests" % (human_bytes(n), human_bytes(size), share, tr["requests"])
+
+
 def print_snapshot(snap, radix="hex"):
     def tc(d):
         if d["time"] is None:
@@ -2052,6 +2241,8 @@ def print_snapshot(snap, radix="hex"):
 
     v = snap["view"]
     print("dump    %s  (load #%d)" % (snap["dump"], snap["gen"]))
+    if traffic_line(snap.get("traffic")):
+        print("data    %s" % traffic_line(snap["traffic"]))
     print("clock   %s" % snap["clock"])
     print("view    time %s .. %s%s" % (_t(v["t0"]), _t(v["t1"]),
                                         "" if v["c0"] is None else "  cycles %s .. %s" % (v["c0"], v["c1"])))
@@ -2085,14 +2276,21 @@ def print_snapshot(snap, radix="hex"):
     src = snap.get("source")
     if src and src.get("scope"):
         print("source  %s line %s%s" % (src["scope"], src.get("line"), "  (%s)" % src["signal"] if src.get("signal") else ""))
-    sigs = snap["signals"]
+    divs = {i: s for i, s in enumerate(snap["signals"]) if "div" in s}
+    sigs = [s for s in snap["signals"] if "div" not in s]
     if not sigs:
         print("signals (none shown)")
         return
     scope, short = wq.short_names([w2i.Signal(s["name"], s["width"], "", 0) for s in sigs])
     print("signals%s  (value at cursor | at marker)" % (" in " + scope if scope else ""))
     rows = []
-    for s, n in zip(sigs, short):
+    order = iter(zip(sigs, short))
+    for i in range(len(snap["signals"])):
+        if i in divs:
+            d = divs[i]
+            rows.append((" " if d["div"] == "blank" else " -- %s --" % d["label"] if d["label"] else " ----", "", ""))
+            continue
+        s, n = next(order)
         r = s["radix"] if s["radix"] in ("hex", "dec", "bin") else radix
 
         def f(v, s=s, r=r):
@@ -2305,6 +2503,8 @@ def run_client(args):
         show(r) if j else print("removed %d" % r["result"]["removed"])
     elif args.cmd == "clear":
         show(c.cmd("clear"))
+    elif args.cmd == "divider":
+        show(c.cmd("divider", label=" ".join(args.label), blank=args.blank, index=args.at))
     elif args.cmd == "goto":
         r = c.cmd("goto", time=args.time, cycle=args.cycle, span_cycles=args.span)
         show(r) if j else print("cursor at %s" % _t(r["result"]["cursor"]))
@@ -2642,6 +2842,58 @@ def run_selftest():
           and len(hub4.state["arrows"]) == 1)
     hub4.apply("unmark", {"kind": "cursors", "name": "A"})
     check("wvrc: unmark", [c["name"] for c in hub4.state["cursors"]] == ["B"])
+    hub4.load_wvrc("comment req@B \"moved\" pos=40,-30", merge=True)
+    moved = hub4.state["comments"][-1]
+    check("comment: pos from a .wvrc", (moved["dx"], moved["dy"]) == (40, -30))
+    check("comment: pos written back", 'pos=40,-30' in hub4.export_wvrc())
+    hub4.apply("move_comment", {"index": len(hub4.state["comments"]) - 1, "dx": 5, "dy": 6})
+    check("comment: moved", (moved["dx"], moved["dy"]) == (5, 6))
+    hub4.apply("move_comment", {"index": len(hub4.state["comments"]) - 1, "reset": True})
+    check("comment: reset", "dx" not in moved)
+    # a struct read by member in the source: the member's dump names
+    check("member: path after an identifier",
+          [member_path(r) for r in (".op1;", " . rn.uop.pc +", "[2].valid", "[w_idx].valid;", "[w_idx].rob_id[0 +: BW]",
+                                    "[BW +: RW]", "[7:0]", "")]
+          == ["op1", "rn.uop.pc", "[2].valid", "[*].valid", "[*].rob_id", "", "", ""])
+    check("member: tail of a dump name", member_tail("tb.u.x.rn.valid", "x") == "rn.valid"
+          and member_tail("tb.x.u.x2.a", "x2") == "a" and member_tail("tb.u.x[2].v", "x") == "[2].v")
+    check("member: matching", member_matches("rn.uop.pc", "rn.uop") and member_matches("op1", "op1")
+          and not member_matches("op10", "op1")
+          and member_matches("[3].valid", "[*].valid") and not member_matches("[3].valid_n", "[*].valid")
+          and member_matches("[1]", "[*]") and member_matches("[1].a.b", "[*].a"))
+    # dividers and blank rows in the signal list
+    hub6 = Hub(path, rtl=None)
+    hub6.load_wvrc('divider "the bus"\nsignal tb_wave.dut.req\nblank\nsignal tb_wave.dut.data\n')
+    shape = lambda st: [s.get("div") or s["name"] for s in st["signals"]]  # noqa: E731
+    want = ["line", "tb_wave.dut.req", "blank", "tb_wave.dut.data"]
+    check("divider: from a .wvrc", shape(hub6.state) == want and hub6.state["signals"][0]["label"] == "the bus")
+    hub6._fix_state()
+    check("divider: kept when the dump is checked", shape(hub6.state) == want)
+    hub7 = Hub(path, rtl=None)
+    hub7.load_wvrc(hub6.export_wvrc())
+    check("divider: .wvrc round trip", shape(hub7.state) == want and hub7.state["signals"][0]["label"] == "the bus")
+    hub7.apply("set_signals", {"signals": hub6.state["signals"][::-1]})
+    check("divider: set_signals keeps them", shape(hub7.state) == want[::-1])
+    hub7.apply("divider", {"label": "x", "index": 1})
+    hub7.apply("divider", {"blank": True})
+    check("divider: the divider op", shape(hub7.state)[1] == "line" and shape(hub7.state)[-1] == "blank"
+          and len({s["name"] for s in hub7.state["signals"]}) == 6)
+    hub7.apply("remove", {"signals": [hub7.state["signals"][1]["name"]]})
+    check("divider: removed by name", len(hub7.state["signals"]) == 5)
+    snap6 = hub6.snapshot()
+    check("divider: in look", [s.get("div") for s in snap6["signals"]] == ["line", None, "blank", None])
+    gt = os.path.join(tmp, "div.gtkw")
+    with open(gt, "w") as fh:
+        fh.write(hub6.export_gtkw())
+    check("divider: .gtkw comment traces", "-the bus" in open(gt).read())
+    hub8 = Hub(path, rtl=None, gtkw=gt)
+    check("divider: .gtkw round trip", shape(hub8.state) == want)
+    vr = os.path.join(tmp, "div.rc")
+    with open(vr, "w") as fh:
+        fh.write(hub6.export_rc())
+    check("divider: Verdi groups", 'addGroup "the bus"' in open(vr).read())
+    hub9 = Hub(path, rtl=None, rc=vr)
+    check("divider: Verdi round trip (no blank rows there)", shape(hub9.state) == ["line", "tb_wave.dut.req", "tb_wave.dut.data"])
     # stand-in for Verdi's fsdb2vcd: <in> -o <out>
     if os.name == "nt":
         fake = os.path.join(tmp, "fsdb2vcd.cmd")
@@ -2775,6 +3027,21 @@ def run_selftest():
     first = Handler.hub
     c.call("/api/open", {"path": vcd2})
     check("open: switching retires the old dump", first.retired and c.call("/api/session")["dump"] == vcd2)
+    rcp = os.path.join(os.path.dirname(vcd2), "view.wvrc")
+    with open(rcp, "w") as fh:
+        fh.write("dump %s\ncursor A 70 \"here\"\n" % os.path.basename(path))
+    check("open: a .wvrc is listed", any(e["name"] == "view.wvrc" for e in
+                                          c.call("/api/ls", {"path": os.path.dirname(rcp)})["entries"]))
+    c.call("/api/open", {"path": rcp})
+    check("open: a .wvrc opens its dump with its view", c.call("/api/session")["dump"] == os.path.abspath(path)
+          and [(m["name"], m["time"]) for m in Handler.hub.state["cursors"]] == [("A", 70)])
+    with open(rcp, "w") as fh:
+        fh.write("cursor A 70\n")
+    try:
+        c.call("/api/open", {"path": rcp})
+        check("open: a .wvrc without a dump line is an error", False)
+    except Exception as exc:
+        check("open: a .wvrc without a dump line is an error", "dump" in str(exc))
     Handler.hub.retire()
     httpd.shutdown()
     hub._save()
@@ -2827,6 +3094,11 @@ def build_parser():
     s = sub.add_parser("remove", parents=[client], help="remove signals")
     s.add_argument("signals", nargs="+")
     sub.add_parser("clear", parents=[client], help="remove all signals, notes and labels")
+    s = sub.add_parser("divider", parents=[client],
+                       help="add a divider line (with an optional label) or a blank row to the signal list")
+    s.add_argument("label", nargs="*")
+    s.add_argument("--blank", action="store_true", help="an empty row instead of a line")
+    s.add_argument("--at", type=int, help="row index to insert at (default: at the end)")
     s = sub.add_parser("goto", parents=[client], help="put the cursor there and center the view")
     tc(s)
     s.add_argument("--span", type=int, help="also zoom to this many cycles")

@@ -35,12 +35,45 @@ import re
 import shlex
 import subprocess
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 class RemoteError(Exception):
     pass
+
+
+# bytes the ssh commands of run() received and sent, over all hosts (the
+# wave server's own traffic is counted by its reader, wavesource.LazyFst)
+TRAFFIC = {"rx": 0, "tx": 0, "runs": 0, "wire": 0}  # wire: rx after ssh -C (zlib), estimated
+
+
+def _own_group():
+    """Popen options that put ssh and what it starts (a ProxyCommand) in a
+    group of their own, so that kill_tree can end all of them."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def kill_tree(p):
+    """Kill a process and everything it started, then reap it."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=10)
+        else:
+            os.killpg(p.pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.communicate(timeout=5)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        pass
 
 
 class Remote:
@@ -72,12 +105,31 @@ class Remote:
         return base + opts + [self.host, command]
 
     def run(self, command, data=None, timeout=600):
-        """Run a shell command on the server, return stdout (bytes)."""
-        done = subprocess.run(self.argv(command, compress=True), input=data, capture_output=True, timeout=timeout)
-        if done.returncode != 0:
-            raise RemoteError("%s: %s failed (%d): %s" % (self, command.split()[0], done.returncode,
-                                                          done.stderr.decode(errors="replace").strip()[-800:]))
-        return done.stdout
+        """Run a shell command on the server, return stdout (bytes).
+
+        A connection that hangs (a jump host that stops answering halfway
+        through the handshake, which ConnectTimeout does not cover) ends
+        after `timeout` seconds with a RemoteError. The whole process tree is
+        killed then: a ProxyCommand's ssh outlives its parent and keeps the
+        output pipes open, so killing ssh alone would leave us waiting for
+        ever. stdin is not inherited: ssh must not read the viewer's console."""
+        p = subprocess.Popen(self.argv(command, compress=True),
+                             stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_own_group())
+        TRAFFIC["runs"] += 1
+        TRAFFIC["tx"] += len(command) + len(data or b"")
+        try:
+            out, err = p.communicate(data, timeout=timeout)
+            TRAFFIC["rx"] += len(out) + len(err)
+            TRAFFIC["wire"] += len(zlib.compress(out + err, 6))
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            raise RemoteError("%s did not answer in %d s: the ssh connection hung (a jump host or the network?). "
+                              "Try again" % (self.host, timeout))
+        if p.returncode != 0:
+            raise RemoteError("%s: %s failed (%d): %s" % (self, command.split()[0], p.returncode,
+                                                          err.decode(errors="replace").strip()[-800:]))
+        return out
 
     # -- wave servers: fstsrv (FST) and fsdbsrv (FSDB) ------------------------
 
@@ -168,7 +220,7 @@ class Remote:
         if not paths:
             return {}
         script = 'for f in "$@"; do if [ -f "$f" ]; then printf "@@WV %s %s\\n" "$(wc -c < "$f" | tr -d " ")" "$f"; cat "$f"; fi; done'
-        raw = self.run("sh -c %s sh %s" % (shlex.quote(script), " ".join(shlex.quote(p) for p in paths)))
+        raw = self.run("sh -c %s sh %s" % (shlex.quote(script), " ".join(shlex.quote(p) for p in paths)), timeout=60)
         out = {}
         k = 0
         while k < len(raw):

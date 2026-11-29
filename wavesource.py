@@ -36,6 +36,7 @@ import os
 import subprocess
 import sys
 import threading
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -135,7 +136,18 @@ class LazyFst(wq.Wave):
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1 << 16, encoding="ascii", errors="replace")
         self.io = threading.Lock()
-        head = self.proc.stdout.readline().strip()
+        # what the wave server sent and was sent (bytes, before ssh compresses
+        # them for a remote dump), and the number of requests
+        self.rx, self.tx, self.reqs = 0, len(" ".join(argv)), 0
+        # over ssh -C the bytes on the wire are these after zlib: estimated
+        # with the same compression, as one stream like ssh's
+        self.wire = 0
+        self._z = zlib.compressobj(6) if getattr(self, "remote", None) else None
+        listing = []
+        head = self.proc.stdout.readline()
+        self.rx += len(head)
+        listing.append(head)
+        head = head.strip()
         if not head and self.proc.poll() is not None:
             raise wq.QueryError("the wave server for %s exited (%d)" % (path, self.proc.returncode))
         if head != "wavesrv 1":
@@ -146,6 +158,11 @@ class LazyFst(wq.Wave):
         ended = False
         built = None
         for line in self.proc.stdout:
+            self.rx += len(line)
+            listing.append(line)
+            if len(listing) >= 10000:  # a long listing: estimate as it comes, not all held at once
+                self._count_wire(listing)
+                listing = []
             line = line.rstrip("\n")
             if line == "end":
                 ended = True
@@ -182,6 +199,8 @@ class LazyFst(wq.Wave):
             elif kind == "clock" and built is not None:
                 h, o, name = rest.split(" ", 2)
                 built["clocks"].append([int(h), int(o), name])
+        self._count_wire(listing)
+        del listing
         if not ended:
             raise wq.QueryError("%s stopped while listing the signals of %s" % (tool, path))
         if built is not None and plan is None:
@@ -243,14 +262,23 @@ class LazyFst(wq.Wave):
 
     # -- protocol -------------------------------------------------------------
 
+    def _count_wire(self, lines):
+        if self._z is not None:
+            data = "".join(lines).encode("ascii", "replace")
+            self.wire += len(self._z.compress(data)) + len(self._z.flush(zlib.Z_SYNC_FLUSH))
+
     def _ask(self, cmd):
         with self.io:
             self.proc.stdin.write(cmd + "\n")
             self.proc.stdin.flush()
+            self.tx += len(cmd) + 1
+            self.reqs += 1
             out = []
             for line in self.proc.stdout:
+                self.rx += len(line)
                 line = line.rstrip("\n")
                 if line == ".":
+                    self._count_wire([x + "\n" for x in out])
                     return out
                 if line.startswith("!"):
                     raise wq.QueryError("%s: %s" % (self.tool, line[1:].strip()))

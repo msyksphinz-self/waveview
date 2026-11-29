@@ -11,7 +11,7 @@ const S = {
   all: [],             // [[name, width]] every signal in the dump
   width: new Map(),    // name -> width
   state: null,         // last state from the server
-  rows: [],            // [{name, radix, w}] shown rows
+  rows: [],            // [{name, radix, w}] shown rows; a divider / blank row is {name: '@div:N', div, label}
   view: [0, 1],
   cursor: null,
   marker: null,
@@ -54,8 +54,11 @@ function pushView() {
   viewTimer = setTimeout(() => cmd('view', { t0: S.view[0], t1: S.view[1] }), 250);
 }
 function pushRows() {
-  cmd('set_signals', { signals: S.rows.map((r) => ({ name: r.name, radix: r.radix })) });
+  cmd('set_signals', { signals: S.rows.map((r) => (r.div ? { name: r.name, div: r.div, label: r.label } : { name: r.name, radix: r.radix })) });
 }
+// a row of the signal list that is a divider line or an empty row, not a signal
+const isDiv = (r) => !!(r && r.div);
+const sigRows = () => S.rows.filter((r) => !r.div);
 function pushSelect() { cmd('select', { signals: [...S.selected] }); }
 
 function connect() {
@@ -78,7 +81,7 @@ function applyState(st) {
   const prevGen = S.state ? S.state.gen : st.gen;
   S.state = st;
   if (!own || firstState) {
-    S.rows = st.signals.map((s) => ({ name: s.name, radix: s.radix, w: S.width.get(s.name) || 1 }));
+    S.rows = st.signals.map((s) => (s.div ? { name: s.name, div: s.div, label: s.label || '' } : { name: s.name, radix: s.radix, w: S.width.get(s.name) || 1 }));
     S.view = [st.view[0], st.view[1]];
     S.cursor = st.cursor;
     S.marker = st.marker;
@@ -184,7 +187,7 @@ function visibleRows() {
   const H = $('wavebox').clientHeight, top = $('lists').scrollTop;
   const first = Math.max(0, Math.floor(top / ROW) - 2);
   const last = Math.min(S.rows.length - 1, Math.ceil((top + H) / ROW) + 2);
-  return S.rows.slice(first, last + 1);
+  return S.rows.slice(first, last + 1).filter((r) => !r.div);
 }
 
 function slots() {
@@ -250,6 +253,7 @@ async function fetchTiles(L, want) {
   finally {
     for (const [name, ks] of Object.entries(want)) for (const k of ks) T.inflight.delete(g + '|' + name + '|' + L + '|' + k);
     renderNet();
+    refreshTraffic();
     draw();
   }
 }
@@ -312,24 +316,56 @@ function edgesInView() {
   return e && e.gen === gen() ? e : null;
 }
 
+function fmtBytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let k = 0;
+  while (n >= 1024 && k < u.length - 1) { n /= 1024; k++; }
+  return k ? n.toFixed(n < 10 ? 2 : 1) + ' ' + u[k] : n + ' B';
+}
+// How little of the dump has been read: what the wave server sent (over ssh
+// for a remote dump) against the dump's size. Asked for after data arrives,
+// and now and then for what an agent's queries read.
+let TRAFFIC = null, trafficTimer = null;
+function refreshTraffic() {
+  clearTimeout(trafficTimer);
+  trafficTimer = setTimeout(async () => {
+    try { TRAFFIC = await api('/api/traffic'); } catch (e) { return; }
+    renderNet();
+  }, 300);
+}
+setInterval(() => { if (!document.hidden && S.meta) refreshTraffic(); }, 5000);
 function renderNet() {
-  const kb = T.bytes / 1024;
-  const size = kb < 1024 ? kb.toFixed(1) + ' KB' : (kb / 1024).toFixed(2) + ' MB';
-  $('st-net').textContent = `↓ ${size} · ${T.reqs} req · ${T.cache.size} tiles cached` + (T.inflight.size ? ` · loading ${T.inflight.size}` : '');
+  const el = $('st-net');
+  const tiles = `${T.cache.size} tiles cached` + (T.inflight.size ? ` · loading ${T.inflight.size}` : '');
+  const tr = TRAFFIC;
+  if (!tr || !tr.lazy) {
+    el.textContent = `↓ ${fmtBytes(T.bytes)} · ${T.reqs} req · ${tiles}`;
+    return;
+  }
+  const n = tr.remote && tr.wire != null ? tr.wire : tr.rx;
+  const pct = tr.dump_size ? 100 * n / tr.dump_size : 0;
+  const share = tr.dump_size ? ` (${pct < 0.001 ? '<0.001' : pct < 1 ? pct.toPrecision(2) : pct.toFixed(1)}%)` : '';
+  el.textContent = (tr.remote ? `ssh ↓ ~${fmtBytes(n)}` : `read ${fmtBytes(n)}`) + ` of ${fmtBytes(tr.dump_size)} dump${share} · ${tr.requests} req · ${tiles}`;
+  el.title = (tr.remote
+    ? `Over ssh from ${tr.host}: about ${fmtBytes(n)} on the wire (${fmtBytes(tr.rx)} before ssh's compression; ` +
+      `the wire figure is estimated with the same zlib), in ${tr.requests} requests. The ${fmtBytes(tr.dump_size)} dump stays on the server.`
+    : `The wave reader returned ${fmtBytes(n)} in ${tr.requests} requests from a ${fmtBytes(tr.dump_size)} dump read in place.`) +
+    `\nTo this browser: ${fmtBytes(T.bytes)} of tiles in ${T.reqs} requests.`;
 }
 
 let valTimer = null;
 function fetchValues() {
   clearTimeout(valTimer);
   valTimer = setTimeout(async () => {
-    if (S.cursor == null || !S.rows.length) { S.vals = {}; renderValues(); return; }
+    if (S.cursor == null || !sigRows().length) { S.vals = {}; renderValues(); return; }
     try {
-      const r = await api('/api/values', { signals: S.rows.map((x) => x.name), t: S.cursor });
+      const r = await api('/api/values', { signals: sigRows().map((x) => x.name), t: S.cursor });
       S.vals = r.values;
       S.cursorCycle = r.cycle;
     } catch (e) { S.vals = {}; }
     renderValues();
     renderReadout();
+    refreshTraffic();
     if (SRC.open) srcAnnot();
   }, 30);
 }
@@ -418,6 +454,13 @@ function renderRows() {
     d.className = 'r' + (S.selected.has(r.name) ? ' on' : '');
     d.draggable = true;
     d.dataset.i = i;
+    if (r.div) {
+      d.classList.add('div', r.div === 'blank' ? 'blank' : 'line');
+      if (r.div !== 'blank' && r.label) { const l = document.createElement('span'); l.className = 'dl'; l.textContent = r.label; d.append(l); }
+      d.title = r.div === 'blank' ? 'blank row' : 'divider' + (r.label ? ': ' + r.label : '') + '  (double-click to rename)';
+      names.appendChild(d);
+      return;
+    }
     const [sc, leaf] = splitName(r.name);
     const sp1 = document.createElement('span'); sp1.className = 'sc'; sp1.textContent = '';
     const sp2 = document.createElement('span'); sp2.textContent = leaf;
@@ -436,7 +479,8 @@ function renderValues() {
   S.rows.forEach((r) => {
     const d = document.createElement('div');
     d.className = 'r' + (S.selected.has(r.name) ? ' on' : '');
-    d.textContent = S.cursor == null ? '' : fmtVal(S.vals[r.name], r.w, r.radix);
+    if (r.div) d.classList.add('div');
+    d.textContent = S.cursor == null || r.div ? '' : fmtVal(S.vals[r.name], r.w, r.radix);
     vals.appendChild(d);
   });
 }
@@ -1161,6 +1205,7 @@ function drawNow() {
     const r = S.rows[i];
     const top = RULER + i * ROW - scrollTop;
     if (S.selected.has(r.name)) { ctx.fillStyle = C.rowsel; ctx.fillRect(0, top, W, ROW); }
+    if (r.div) { if (r.div !== 'blank') drawDivider(r, top, W, C); continue; }
     drawSignal(rowData(r.name, sl), r, top, W, X, C);
   }
   ctx.restore();
@@ -1203,6 +1248,17 @@ function drawNow() {
     }
   }
   drawMarks(st, W, H, X, C, scrollTop);
+  // the transition a click would snap the cursor to
+  if (S.hoverSnap && !S.drag) {
+    const x = Math.round(X(S.hoverSnap.t)) + 0.5, top = RULER + S.hoverSnap.row * ROW - scrollTop;
+    if (x >= 0 && x <= W && top + ROW > RULER) {
+      ctx.strokeStyle = C.cursor; ctx.globalAlpha = 0.45; ctx.setLineDash([2, 3]);
+      ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = 1; ctx.fillStyle = C.cursor;
+      const y = top + ROW / 2;
+      ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x + 4, y); ctx.lineTo(x, y + 4); ctx.lineTo(x - 4, y); ctx.closePath(); ctx.fill();
+    }
+  }
   // marker and cursor
   const vline = (t, col, dash) => {
     if (t == null) return;
@@ -1242,6 +1298,19 @@ function drawNow() {
 // arrows between signal transitions, comments on the waveform
 // ---------------------------------------------------------------------------
 
+function drawDivider(r, top, W, C) {
+  const y = Math.round(top + ROW / 2) + 0.5;
+  ctx.strokeStyle = C.rtext; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  ctx.globalAlpha = 1;
+  if (r.label) {
+    ctx.textAlign = 'left';
+    const tw = ctx.measureText(r.label).width + 10;
+    ctx.fillStyle = C.bg; ctx.fillRect(8, top + 2, tw, ROW - 4);
+    ctx.fillStyle = C.rtext; ctx.fillText(r.label, 13, top + ROW / 2);
+  }
+}
+
 function rowMidY(name, scrollTop) {
   if (!name) return RULER + 7;
   const i = S.rows.findIndex((r) => r.name === name);
@@ -1256,11 +1325,31 @@ function tag(text, x, y, col, C, align) {
   return [x0, y - 7, x0 + tw, y + 7];
 }
 
+// Tags along one edge of the canvas, left to right: a tag that would overlap
+// the one before it goes to the next lane (up from the bottom, down from the
+// top), so that every label stays readable. Kept inside the canvas.
+const TAG_LANE = 16;
+function laneTags(items, W) {
+  const lanes = [];  // right edge of the last tag in each lane
+  items.sort((a, b) => a.x - b.x);
+  for (const it of items) {
+    it.w = ctx.measureText(it.text).width + 8;
+    let x0 = it.center ? it.x - it.w / 2 : it.x;
+    x0 = Math.max(2, Math.min(x0, W - it.w - 2));
+    let k = lanes.findIndex((r) => r + 3 <= x0);
+    if (k < 0) { k = lanes.length; lanes.push(0); }
+    lanes[k] = x0 + it.w;
+    it.x0 = x0; it.lane = k;
+  }
+  return items;
+}
+
 function drawMarks(st, W, H, X, C, scrollTop) {
   S.hits = [];
   if (!st) return;
   ctx.lineWidth = 1;
   // named cursors: a solid line and a tag at the bottom
+  const ctags = [];
   (st.cursors || []).forEach((c) => {
     const x = Math.round(X(c.time)) + 0.5;
     if (x < -200 || x > W + 200) return;
@@ -1268,19 +1357,29 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     ctx.globalAlpha = 0.85;
     ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke();
     ctx.globalAlpha = 1;
-    const b = tag(c.name + (c.label ? ' ' + c.label : ''), x, H - 28, c.color || C.ann, C, 'center');
-    S.hits.push({ kind: 'cursors', name: c.name, x0: Math.min(b[0], x - 4), y0: RULER, x1: Math.max(b[2], x + 4), y1: H });
+    if (x >= 0 && x <= W) ctags.push({ x, text: c.name + (c.label ? ' ' + c.label : ''), center: true, c });
+    else S.hits.push({ kind: 'cursors', name: c.name, x0: x - 4, y0: RULER, x1: x + 4, y1: H });
   });
+  for (const t of laneTags(ctags, W)) {
+    const y = H - 28 - t.lane * TAG_LANE;
+    const b = tag(t.text, t.x0, y, t.c.color || C.ann, C);
+    S.hits.push({ kind: 'cursors', name: t.c.name, x0: t.x - 4, y0: RULER, x1: t.x + 4, y1: H });
+    S.hits.push({ kind: 'cursors', name: t.c.name, x0: b[0], y0: b[1], x1: b[2], y1: b[3] });
+  }
   // comments on the time axis: like labels, in the comment's color
+  const atags = [];
   (st.comments || []).forEach((c, i) => {
     if (c.signal) return;
     const x = Math.round(X(c.time)) + 0.5, col = c.color || C.comment;
     if (x < -300 || x > W) return;
     ctx.strokeStyle = col; ctx.setLineDash([2, 3]);
     ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
-    const b = tag(c.text.split('\n')[0], x, RULER + 6.5, col, C);
-    S.hits.push({ kind: 'comments', index: i, x0: b[0] - 4, y0: b[1], x1: b[2], y1: b[3] });
+    atags.push({ x, text: c.text.split('\n')[0], col, i });
   });
+  for (const t of laneTags(atags, W)) {
+    const b = tag(t.text, t.x0, RULER + 6.5 + t.lane * TAG_LANE, t.col, C);
+    S.hits.push({ kind: 'comments', index: t.i, x0: b[0] - 4, y0: b[1], x1: b[2], y1: b[3] });
+  }
   ctx.save();
   ctx.beginPath(); ctx.rect(0, RULER, W, H - RULER); ctx.clip();
   // arrows: a gentle curve from one transition to another
@@ -1299,8 +1398,12 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     const lines = c.text.split('\n');
     const tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 10, th = lines.length * 14 + 6;
     let bx = x + 16, by = y - ROW / 2 - th - 4;
-    if (bx + tw > W - 2) bx = x - 16 - tw;
-    if (by < RULER + 2) by = y + ROW / 2 + 4;
+    if (S.cmove && S.cmove.index === i) { bx = x + S.cmove.dx; by = y + S.cmove.dy; }  // being dragged
+    else if (c.dx != null) { bx = x + c.dx; by = y + c.dy; }  // where it was dragged to
+    else {
+      if (bx + tw > W - 2) bx = x - 16 - tw;
+      if (by < RULER + 2) by = y + ROW / 2 + 4;
+    }
     ctx.strokeStyle = col; ctx.fillStyle = col;
     ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(x, y);
@@ -1310,6 +1413,8 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     ctx.fillStyle = col; ctx.textAlign = 'left';
     lines.forEach((l, k) => ctx.fillText(l, bx + 5, by + 10 + k * 14));
     S.hits.push({ kind: 'comments', index: i, x0: Math.min(bx, x - 5), y0: Math.min(by, y - 5), x1: Math.max(bx + tw, x + 5), y1: Math.max(by + th, y + 5) });
+    // the box itself: dragging it moves it (checked first, it is pushed last)
+    S.hits.push({ kind: 'comments', index: i, box: true, ox: bx - x, oy: by - y, x0: bx, y0: by, x1: bx + tw, y1: by + th });
   });
   // the arrow being placed
   if (S.arrowFrom && S.mouse) {
@@ -1357,17 +1462,42 @@ function hitAt(x, y) {
   return null;
 }
 
-// a time from a mouse x, snapped to a clock edge within a few pixels
-function snapT(x) {
-  const t = xToT(x), E = edgesInView();
-  if (E && E.edges) {
-    const px = canvasW() / (S.view[1] - S.view[0]);
-    let best = null;
-    for (const e of E.edges) if (Math.abs(e - t) * px < 6 && (best == null || Math.abs(e - t) < Math.abs(best - t))) best = e;
-    if (best != null) return best;
+// A time from a mouse position, snapped: to a transition of the signal on
+// that row within SNAP_PX pixels, else to a clock edge within a few pixels,
+// else the time under the mouse. snapAt also says what it snapped to.
+const SNAP_PX = 8;
+function rowChanges(name) {
+  // the times where the row's value changes, from the tiles drawn now; not
+  // inside a dense stretch (zoomed out, its changes are not there one by one)
+  const d = rowData(name, slots());
+  const out = [];
+  for (let k = 1; k < d.pts.length; k++) {
+    const t = d.pts[k][0];
+    if (d.pts[k][1] === d.pts[k - 1][1] || d.dense.some((s) => s[0] <= t && t < s[1])) continue;
+    out.push(t);
   }
-  return Math.round(t);
+  return out;
 }
+function snapAt(x, y) {
+  const t = xToT(x), px = canvasW() / (S.view[1] - S.view[0]);
+  const nearest = (ts, lim) => {
+    let best = null;
+    for (const e of ts) if (Math.abs(e - t) * px <= lim && (best == null || Math.abs(e - t) < Math.abs(best - t))) best = e;
+    return best;
+  };
+  const i = y == null ? -1 : rowAtY(y);
+  if (i >= 0 && !isDiv(S.rows[i])) {
+    const e = nearest(rowChanges(S.rows[i].name), SNAP_PX);
+    if (e != null) return { t: e, kind: 'edge' };
+  }
+  const E = edgesInView();
+  if (E && E.edges) {
+    const e = nearest(E.edges, 6);
+    if (e != null) return { t: e, kind: 'clock' };
+  }
+  return { t: Math.round(t), kind: null };
+}
+function snapT(x, y) { return snapAt(x, y).t; }
 
 // rc lines go through the server's parser, the same one a .wvrc file uses
 const rcq = (text) => JSON.stringify(text);
@@ -1380,8 +1510,8 @@ async function rcLines(text, merge = true) {
 function markMenu(e) {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  const i = rowAtY(y), sig = i >= 0 ? S.rows[i].name : '';
-  const t = snapT(x), at = rcq(sig + '@' + t);
+  const i = rowAtY(y), sig = i >= 0 && !isDiv(S.rows[i]) ? S.rows[i].name : '';
+  const t = snapT(x, y), at = rcq(sig + '@' + t);
   const h = hitAt(x, y);
   const st = S.state || {};
   const items = [];
@@ -1398,8 +1528,10 @@ function markMenu(e) {
     items.push({ label: 'Edit comment…', fn: () => {
       const c = st.comments[h.index], txt = prompt('Comment (\\n for a new line)', c.text.replace(/\n/g, '\\n'));
       if (txt == null) return;
-      cmd('unmark', { kind: 'comments', index: h.index }).then(() => rcLines(`comment ${rcq((c.signal || '') + '@' + c.time)} ${rcq(txt)}${c.color ? ' color=' + c.color : ''}`));
+      const pos = c.signal && c.dx != null ? ` pos=${c.dx},${c.dy}` : '';
+      cmd('unmark', { kind: 'comments', index: h.index }).then(() => rcLines(`comment ${rcq((c.signal || '') + '@' + c.time)} ${rcq(txt)}${c.color ? ' color=' + c.color : ''}${pos}`));
     } });
+    if (st.comments[h.index] && st.comments[h.index].dx != null) items.push({ label: 'Put the comment box back in place', fn: () => cmd('move_comment', { index: h.index, reset: true }) });
     items.push({ label: 'Remove comment', fn: () => cmd('unmark', { kind: 'comments', index: h.index }) });
   }
   if (items.length) items.push(null);
@@ -1425,10 +1557,10 @@ function markMenu(e) {
 function finishArrow(x, y) {
   const i = rowAtY(y), a = S.arrowFrom;
   S.arrowFrom = null;
-  if (i < 0) { toast('Point the arrow at a signal row'); draw(); return; }
+  if (i < 0 || isDiv(S.rows[i])) { toast('Point the arrow at a signal row'); draw(); return; }
   const label = prompt('Arrow label (optional)', '');
   if (label == null) { draw(); return; }
-  rcLines(`arrow ${rcq(a.signal + '@' + a.t)} ${rcq(S.rows[i].name + '@' + snapT(x))}${label ? ' ' + rcq(label) : ''}`);
+  rcLines(`arrow ${rcq(a.signal + '@' + a.t)} ${rcq(S.rows[i].name + '@' + snapT(x, y))}${label ? ' ' + rcq(label) : ''}`);
 }
 
 function jumpCursor(dir) {
@@ -1573,7 +1705,7 @@ function setCursor(t) {
 function setMarker(t) { S.marker = t; draw(); cmd('marker', { time: t }); }
 
 async function edge(dir) {
-  const name = S.rows.find((r) => S.selected.has(r.name))?.name;
+  const name = sigRows().find((r) => S.selected.has(r.name))?.name;
   if (!name) { toast('Select a signal row first'); return; }
   const t0 = S.cursor != null ? S.cursor : S.view[0];
   const r = await api('/api/next_edge', { signal: name, t: t0, dir }).catch((e) => toast(e.message));
@@ -1615,17 +1747,36 @@ canvas.addEventListener('mousedown', (e) => {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
   if (S.arrowFrom && e.button === 0) { e.preventDefault(); finishArrow(x, y); return; }
-  if (e.button === 1 || (e.button === 0 && e.shiftKey)) { e.preventDefault(); setMarker(Math.round(xToT(x))); return; }
+  if (e.button === 1 || (e.button === 0 && e.shiftKey)) { e.preventDefault(); setMarker(snapT(x, y)); return; }
   if (e.button !== 0) return;
+  const h = hitAt(x, y);
+  if (h && h.box) { e.preventDefault(); S.cmove = { index: h.index, x0: x, y0: y, ox: h.ox, oy: h.oy, dx: h.ox, dy: h.oy, moved: false }; return; }
   S.drag = { x0: x, x1: x, y, moved: false };
 });
 canvas.addEventListener('mousemove', (e) => {
+  if (!S.arrowFrom && !S.drag && !S.cmove) {
+    const rect = canvas.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const h = hitAt(x, y);
+    canvas.style.cursor = h && h.box ? 'move' : '';
+    // where a click would put the cursor, when that is a transition of this row
+    const s = y > RULER ? snapAt(x, y) : { kind: null };
+    const hs = s.kind === 'edge' ? { t: s.t, row: rowAtY(y) } : null;
+    if ((hs && (!S.hoverSnap || S.hoverSnap.t !== hs.t || S.hoverSnap.row !== hs.row)) || (!hs && S.hoverSnap)) { S.hoverSnap = hs; draw(); }
+  }
   if (!S.arrowFrom) return;
   const rect = canvas.getBoundingClientRect();
   S.mouse = { x: e.clientX - rect.left, y: e.clientY - rect.top };
   draw();
 });
 window.addEventListener('mousemove', (e) => {
+  if (S.cmove) {
+    const rect = canvas.getBoundingClientRect(), m = S.cmove;
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    m.dx = Math.round(m.ox + x - m.x0); m.dy = Math.round(m.oy + y - m.y0);
+    if (Math.abs(x - m.x0) + Math.abs(y - m.y0) > 2) m.moved = true;
+    draw();
+    return;
+  }
   if (!S.drag) return;
   const rect = canvas.getBoundingClientRect();
   S.drag.x1 = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
@@ -1633,6 +1784,17 @@ window.addEventListener('mousemove', (e) => {
   draw();
 });
 window.addEventListener('mouseup', (e) => {
+  if (S.cmove) {
+    const m = S.cmove;
+    S.cmove = null;
+    if (m.moved) {
+      const c = S.state && S.state.comments[m.index];
+      if (c) { c.dx = m.dx; c.dy = m.dy; }  // until the server's state comes back
+      cmd('move_comment', { index: m.index, dx: m.dx, dy: m.dy });
+    }
+    draw();
+    return;
+  }
   const d = S.drag;
   if (!d) return;
   S.drag = null;
@@ -1643,11 +1805,12 @@ window.addEventListener('mouseup', (e) => {
     const i = rowAtY(d.y);
     if (i >= 0 && !(e.ctrlKey || e.metaKey)) { if (!S.selected.has(S.rows[i].name) || S.selected.size > 1) selectRow(i, null); }
     else if (i >= 0) selectRow(i, e);
-    setCursor(Math.round(xToT(d.x0)));
+    setCursor(snapT(d.x0, d.y));
   }
   draw();
 });
 canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); S.arrowFrom = null; markMenu(e); });
+canvas.addEventListener('mouseleave', () => { if (S.hoverSnap) { S.hoverSnap = null; draw(); } });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
@@ -1671,7 +1834,7 @@ namesEl.addEventListener('click', (e) => {
   const r = e.target.closest('.r'); if (!r) return;
   // the first click re-renders the rows, so a dblclick event would land on a
   // detached element: count clicks here instead
-  if (e.detail === 2) { traceSignal(S.rows[+r.dataset.i].name, e.shiftKey); return; }
+  if (e.detail === 2) { const row = S.rows[+r.dataset.i]; if (isDiv(row)) renameDivider(+r.dataset.i); else traceSignal(row.name, e.shiftKey); return; }
   selectRow(+r.dataset.i, e);
 });
 namesEl.addEventListener('dragstart', (e) => {
@@ -1722,10 +1885,25 @@ namesEl.addEventListener('contextmenu', (e) => {
   const r = e.target.closest('.r'); if (!r) return;
   const i = +r.dataset.i;
   if (!S.selected.has(S.rows[i].name)) selectRow(i, null);
+  const add = [
+    { label: 'Insert divider above…', fn: () => insertDivider(i, 'line') },
+    { label: 'Insert blank row above', fn: () => insertDivider(i, 'blank') },
+  ];
+  if (isDiv(S.rows[i])) {
+    showMenu(e.clientX, e.clientY, [
+      ...(S.rows[i].div === 'blank' ? [] : [{ label: 'Rename divider…', fn: () => renameDivider(i) }]),
+      ...add, null,
+      { label: 'Remove', fn: removeSelected },
+    ]);
+    return;
+  }
   const cur = S.rows[i].radix;
   const radix = (k, label) => ({ label, check: cur === k, fn: () => setRadix(k) });
   showMenu(e.clientX, e.clientY, [
     radix('hex', 'Hex'), radix('dec', 'Decimal'), radix('sdec', 'Signed decimal'), radix('bin', 'Binary'), radix('oct', 'Octal'),
+    null,
+    { label: 'Show in hierarchy  (g)', fn: () => revealInTree(S.rows[i].name) },
+    ...add,
     null,
     { label: 'Next edge  →', fn: () => edge('next') },
     { label: 'Previous edge  ←', fn: () => edge('prev') },
@@ -1736,6 +1914,40 @@ namesEl.addEventListener('contextmenu', (e) => {
     { label: 'Remove', fn: removeSelected },
   ]);
 });
+// dividers and blank rows: GTKWave's comment traces
+function insertDivider(i, kind) {
+  let label = '';
+  if (kind !== 'blank') { label = prompt('Divider label (optional)', ''); if (label == null) return; }
+  const used = new Set(S.rows.map((r) => r.name));
+  let k = 1;
+  while (used.has('@div:' + k)) k++;
+  S.rows.splice(i == null ? S.rows.length : i, 0, { name: '@div:' + k, div: kind === 'blank' ? 'blank' : 'line', label: label.trim() });
+  renderRows(); pushRows();
+}
+function renameDivider(i) {
+  const r = S.rows[i];
+  if (!r || r.div !== 'line') return;
+  const label = prompt('Divider label', r.label);
+  if (label == null) return;
+  r.label = label.trim();
+  renderRows(); pushRows();
+}
+
+// the scope a signal is in, opened and chosen in the hierarchy tree, with the signal picked in the list
+function revealInTree(name) {
+  if (!name || name.startsWith('@div:')) { toast('Select a signal row first'); return; }
+  const scope = name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : '';
+  const node = findNode(scope);
+  if (!node) { toast(`${scope} is not in the hierarchy`); return; }
+  for (let n = TREE, parts = scope ? scope.split('.') : [], k = 0; k < parts.length; k++) { n = n.kids.get(parts[k]); n.open = k < parts.length - 1 ? true : n.open; }
+  S.scope = scope || null;
+  $('filter').value = '';
+  S.pick = new Set([name]);
+  renderTree(); renderSigList();
+  $('tree').querySelector('.tnode.on')?.scrollIntoView({ block: 'center' });
+  $('siglist').querySelector('.sig.on')?.scrollIntoView({ block: 'center' });
+}
+
 function braced(n) { return /^[A-Za-z_][\w.]*$/.test(n) ? n : `{${n}}`; }
 
 function showMenu(x, y, items) {
@@ -1754,7 +1966,7 @@ function showMenu(x, y, items) {
 window.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) $('menu').hidden = true; });
 
 function setRadix(k) {
-  for (const r of S.rows) if (S.selected.has(r.name)) r.radix = k;
+  for (const r of S.rows) if (S.selected.has(r.name) && !r.div) r.radix = k;
   renderRows(); pushRows();
 }
 function removeSelected() {
@@ -1814,6 +2026,8 @@ document.addEventListener('keydown', (e) => {
     case '/': e.preventDefault(); $('find').focus(); break;
     case 'a': openAsk(); break;
     case 'S': $('b-src').click(); break;
+    case 'g': revealInTree(sigRows().find((r) => S.selected.has(r.name))?.name); break;
+    case '|': { const i = S.rows.map((r, k) => (S.selected.has(r.name) ? k : -1)).filter((k) => k >= 0).pop(); insertDivider(i == null ? undefined : i + 1, 'line'); break; }
     case 'D': $('b-diag').click(); break;
     case '?': $('helpdlg').showModal(); break;
     default: return;
@@ -1998,7 +2212,7 @@ function renderCode() {
       body += deco(text.slice(pos, col));
       const mapped = v.signals[name] ? ' m' : '';
       body += `<span class="id k-${kind}${mapped}" data-n="${esc(name)}" data-k="${kind}">${esc(name)}</span>`;
-      if (mapped) body += `<span class="ann" data-n="${esc(name)}"></span>`;
+      if (mapped) body += `<span class="ann" data-n="${esc(name)}" data-p="${esc(memberPath(text.slice(col + name.length)))}"></span>`;
       pos = col + name.length;
     }
     body += deco(text.slice(pos));
@@ -2090,6 +2304,49 @@ function scrollToLine(line) {
 // active annotation: values at the cursor; a value that changed at this
 // clock edge is highlighted
 let annTimer = null;
+// the member path right after an identifier: ".rn.uop.pc" -> "rn.uop.pc",
+// "[2].valid" -> "[2].valid"; an index that is not a number (a genvar in a
+// generate loop) is every element: "[w_idx].valid" -> "[*].valid"; a part
+// select ([0 +: BW]) ends it (same as the server)
+function memberPath(rest) {
+  const re = /^\s*(?:\.\s*([A-Za-z_]\w*)|\[([^\[\]:]*)\])/;
+  let out = '', m;
+  while ((m = re.exec(rest))) {
+    if (m[1]) out += out ? '.' + m[1] : m[1];
+    else {
+      const ix = m[2].trim();
+      if (!ix) break;
+      out += /^\d+$/.test(ix) ? `[${ix}]` : '[*]';
+    }
+    rest = rest.slice(m[0].length);
+  }
+  return out;
+}
+// what a dump name has after the identifier: tb.u.x.rn.valid, x -> rn.valid
+function memberTail(full, name) {
+  const m = new RegExp('\\.' + name.replace(/[$]/g, '\\$') + '(?=$|[.[])').exec(full);
+  return m ? full.slice(m.index + m[0].length).replace(/^\./, '') : '';
+}
+// a dump name's tail against a member path: null, or the element numbers that
+// [*] stood for and what is left inside the member ("[1].valid" vs "[*]" -> {idx: [1], rest: "valid"})
+function memberMatch(tail, p) {
+  const src = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\[\\\*\\\]/g, '\\[(\\d+)\\]');
+  const m = new RegExp('^' + src + '(?=$|[.[])').exec(tail);
+  return m ? { idx: m.slice(1), rest: tail.slice(m[0].length).replace(/^\./, '') } : null;
+}
+const memberIn = (tail, p) => !!memberMatch(tail, p);
+
+// the dump names one occurrence shows: those of its member (x.op1) when the
+// dump has them, else the whole identifier
+function annNames(name, path) {
+  const all = SRC.view.signals[name] || [];
+  if (path) {
+    const hit = all.filter((n) => memberIn(memberTail(n, name), path));
+    if (hit.length) return { names: hit, path };
+  }
+  return { names: all, path: '' };
+}
+
 function srcAnnot() {
   clearTimeout(annTimer);
   annTimer = setTimeout(async () => {
@@ -2097,49 +2354,90 @@ function srcAnnot() {
     const code = $('code');
     const on = $('src-ann').checked;
     code.querySelectorAll('.ann').forEach((e) => { e.hidden = !on || S.cursor == null; });
-    if (!on || S.cursor == null) return;
+    if (!on || S.cursor == null) { annLayout(); return; }
     const v = SRC.view;
-    const want = [];
-    for (const name of Object.keys(v.signals)) for (const n of v.signals[name].slice(0, 8)) want.push(n);
-    if (!want.length) return;
+    // one entry per identifier and member path shown in the file
+    const keys = new Map();
+    code.querySelectorAll('.ann').forEach((e) => {
+      const k = e.dataset.n + '\u0000' + (e.dataset.p || '');
+      if (!keys.has(k)) keys.set(k, annNames(e.dataset.n, e.dataset.p || ''));
+    });
+    const want = new Set();
+    for (const { names } of keys.values()) for (const n of names.slice(0, 8)) want.add(n);
+    if (!want.size) return;
     const ci = clockInfo();
     const tPrev = S.cursor - (ci && ci.period ? ci.period : 1);
     let now, before;
     try {
       [now, before] = await Promise.all([
-        api('/api/values', { signals: want, t: S.cursor }),
-        api('/api/values', { signals: want, t: tPrev }),
+        api('/api/values', { signals: [...want], t: S.cursor }),
+        api('/api/values', { signals: [...want], t: tPrev }),
       ]);
     } catch (e) { return; }
-    const text = {}, changed = {}, unknown = {};
     const params = new Set(v.idents.filter((i) => i[3] === 'param').map((i) => i[2]));
-    for (const name of Object.keys(v.signals)) {
-      const ns = v.signals[name].slice(0, 8);
+    const out = new Map();
+    for (const [k, { names, path }] of keys) {
+      const name = k.split('\u0000')[0];
       const parts = [];
       let chg = false, xx = false;
-      for (const n of ns) {
+      for (const n of names.slice(0, 8)) {
         const bits = now.values[n];
         if (bits == null) continue;
-        // element / field part after the identifier: [0], .valid, gen_x[1]...
-        const at = n.lastIndexOf('.' + name);
-        const tail = at >= 0 ? n.slice(at + 1 + name.length).replace(/^\./, '') : '';
-        const label = tail ? tail + '=' : '';
+        // what is left after the member the code names: [0], .valid, gen_x[1]...
+        let tail = memberTail(n, name);
+        if (path) {
+          // keep only what the code does not say: the element a genvar picks, and fields inside the member
+          const mm = memberMatch(tail, path);
+          const ix = mm ? mm.idx.map((i) => `[${i}]`).join('') : '';
+          tail = mm ? ix + (mm.rest ? (ix && !mm.rest.startsWith('[') ? '.' : '') + mm.rest : '') : tail;
+        }
         // parameters read better in decimal
-        parts.push(label + fmtVal(bits, bits.length, params.has(name) ? 'dec' : 'hex'));
+        parts.push((tail ? tail + '=' : '') + fmtVal(bits, bits.length, params.has(name) ? 'dec' : 'hex'));
         if (before.values[n] !== bits) chg = true;
         if (/[xz]/.test(bits)) xx = true;
       }
-      if (v.signals[name].length > 8) parts.push('…');
+      if (names.length > 8) parts.push('…');
       let t = parts.join(' ');
       if (t.length > 48) t = t.slice(0, 47) + '…';
-      text[name] = t; changed[name] = chg; unknown[name] = xx;
+      out.set(k, { t, chg, xx });
     }
     code.querySelectorAll('.ann').forEach((e) => {
-      const n = e.dataset.n;
-      e.textContent = text[n] || '';
-      e.className = 'ann' + (unknown[n] ? ' x' : changed[n] ? ' chg' : '');
+      const r = out.get(e.dataset.n + '\u0000' + (e.dataset.p || '')) || { t: '' };
+      e.textContent = r.t;
+      e.className = 'ann' + (r.xx ? ' x' : r.chg ? ' chg' : '');
     });
+    annLayout();
   }, 40);
+}
+
+// "below": each value sits under the start of its signal. Values that would
+// overlap on one line go to the next lane down, and the line grows to hold them.
+const ANN_LANE = 14;
+function annPos() { try { return localStorage.getItem('wv-ann-pos') || 'below'; } catch (e) { return 'below'; } }
+function annLayout() {
+  const code = $('code');
+  const below = annPos() === 'below';
+  code.classList.toggle('ann-below', below);
+  for (const ln of code.querySelectorAll('.ln')) {
+    const anns = [...ln.querySelectorAll('.ann')];
+    if (!anns.length) continue;
+    if (!below) {
+      ln.style.paddingBottom = '';
+      for (const a of anns) { a.style.left = ''; a.style.top = ''; }
+      continue;
+    }
+    const lanes = [];  // right edge of the last value in each lane
+    for (const a of anns) {
+      if (a.hidden || !a.textContent) continue;
+      const x = a.previousElementSibling.offsetLeft;
+      let k = lanes.findIndex((r) => r <= x);
+      if (k < 0) { k = lanes.length; lanes.push(0); }
+      a.style.left = x + 'px';
+      a.style.top = (18 + k * ANN_LANE) + 'px';
+      lanes[k] = x + a.offsetWidth + 6;
+    }
+    ln.style.paddingBottom = lanes.length ? (lanes.length * ANN_LANE + 2) + 'px' : '';
+  }
 }
 
 // tracing
@@ -2233,11 +2531,30 @@ function srcSignalNames(name) {
   return (v && v.signals[name]) || [];
 }
 
-function addFromSource(name) {
-  const names = srcSignalNames(name);
+// the member an identifier in the code is read through (x.op1 -> "op1"), from its value box
+function idPath(id) {
+  const a = id && id.nextElementSibling;
+  return a && a.classList.contains('ann') ? a.dataset.p || '' : '';
+}
+function addFromSource(name, path) {
+  const names = (path ? annNames(name, path).names : srcSignalNames(name)).slice(0, 64);
   if (!names.length) { toast(`${name} is not in the dump`); return; }
-  addRows(names.slice(0, 64));
-  toast(`Added ${Math.min(64, names.length)} signal${names.length > 1 ? 's' : ''}`);
+  const have = new Set(S.rows.map((r) => r.name));
+  const fresh = names.filter((n) => !have.has(n));
+  addRows(fresh);
+  // select the rows and bring them into view: appended at the end of a long list they are off screen
+  S.selected = new Set(names);
+  S.anchor = S.rows.findIndex((r) => S.selected.has(r.name));
+  renderRows(); pushSelect();
+  scrollRowIntoView(S.anchor);
+  toast(fresh.length ? `Added ${fresh.length} signal${fresh.length > 1 ? 's' : ''}` + (fresh.length < names.length ? `, ${names.length - fresh.length} already shown` : '')
+    : `${name} is already in the waveform (selected)`);
+}
+function scrollRowIntoView(i) {
+  if (i == null || i < 0) return;
+  const box = $('lists'), H = box.clientHeight;
+  const y = i * ROW;
+  if (y < box.scrollTop || y + ROW > box.scrollTop + H - RULER) box.scrollTop = Math.max(0, y - H / 3);
 }
 
 async function enterInstance(inst) {
@@ -2255,20 +2572,26 @@ async function enterInstance(inst) {
 }
 
 const codeEl = $('code');
+// the identifier a click is on; a value box (active annotation) stands for the identifier it belongs to
+function srcIdAt(target) {
+  const a = target.closest('.ann');
+  if (a) return a.previousElementSibling && a.previousElementSibling.classList.contains('id') ? a.previousElementSibling : null;
+  return target.closest('.id');
+}
 codeEl.addEventListener('click', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   const name = id.dataset.n;
-  if (e.ctrlKey || e.metaKey) { if (id.dataset.k === 'signal') addFromSource(name); return; }
+  if (e.ctrlKey || e.metaKey) { if (id.dataset.k === 'signal') addFromSource(name, idPath(id)); return; }
   SRC.sel = name;
   SRC.line = +id.closest('.ln').dataset.l;
   markLines(); renderCrumbs();
 });
 codeEl.addEventListener('auxclick', (e) => {
   if (e.button !== 1) return;
-  const id = e.target.closest('.id'); if (id && id.dataset.k === 'signal') { e.preventDefault(); addFromSource(id.dataset.n); }
+  const id = srcIdAt(e.target); if (id && id.dataset.k === 'signal') { e.preventDefault(); addFromSource(id.dataset.n, idPath(id)); }
 });
 codeEl.addEventListener('dblclick', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   window.getSelection()?.removeAllRanges();
   const name = id.dataset.n, k = id.dataset.k;
   if (k === 'instance') enterInstance(name);
@@ -2279,14 +2602,16 @@ codeEl.addEventListener('dblclick', (e) => {
   } else if (k === 'signal') traceFrom(SRC.scope, name, e.shiftKey);
 });
 codeEl.addEventListener('contextmenu', (e) => {
-  const id = e.target.closest('.id'); if (!id) return;
+  const id = srcIdAt(e.target); if (!id) return;
   e.preventDefault();
   const name = id.dataset.n, k = id.dataset.k;
   const items = [];
   if (k === 'signal') {
     items.push({ label: 'Trace drivers', fn: () => traceFrom(SRC.scope, name, false) });
     items.push({ label: 'Trace loads', fn: () => traceFrom(SRC.scope, name, true) });
-    items.push({ label: 'Add to waveform', fn: () => addFromSource(name) });
+    const p = idPath(id);
+    if (p) items.push({ label: `Add ${name}.${p} to waveform`, fn: () => addFromSource(name, p) });
+    items.push({ label: p ? `Add all of ${name} to waveform` : 'Add to waveform', fn: () => addFromSource(name) });
     items.push(null);
     items.push({ label: 'Ask AI about this signal…', fn: () => openAsk(`What drives ${SRC.scope}.${name} and why does it have this value at the cursor?`) });
   }
@@ -2298,11 +2623,16 @@ codeEl.addEventListener('contextmenu', (e) => {
 $('b-src').onclick = () => {
   if (SRC.open) { showSrcPane(false); return; }
   if (SRC.view) { showSrcPane(true); srcAnnot(); return; }
-  const sel = S.rows.find((r) => S.selected.has(r.name)) || S.rows[0];
+  const sel = sigRows().find((r) => S.selected.has(r.name)) || sigRows()[0];
   if (sel) traceSignal(sel.name, false); else showSrcPane(true);
 };
 $('src-close').onclick = () => showSrcPane(false);
 $('src-ann').onchange = srcAnnot;
+$('src-ann-pos').value = annPos();
+$('src-ann-pos').onchange = () => {
+  try { localStorage.setItem('wv-ann-pos', $('src-ann-pos').value); } catch (e) { /* ignore */ }
+  annLayout();
+};
 function srcHist(d) {
   const n = SRC.hpos + d;
   if (n < 0 || n >= SRC.hist.length) return;
@@ -2324,7 +2654,8 @@ $('hsplit').addEventListener('mousedown', (e) => {
 canvas.addEventListener('dblclick', (e) => {
   const rect = canvas.getBoundingClientRect();
   const i = rowAtY(e.clientY - rect.top);
-  if (i >= 0) traceSignal(S.rows[i].name, e.shiftKey);
+  if (i >= 0 && isDiv(S.rows[i])) renameDivider(i);
+  else if (i >= 0) traceSignal(S.rows[i].name, e.shiftKey);
 });
 
 // the agent (or another browser) moved the source view
@@ -2388,7 +2719,7 @@ async function opList(host, path) {
       name.textContent = (e.db ? '▣ ' : e.dir ? '▸ ' : '') + e.name;
       const size = document.createElement('span');
       size.className = 'dim';
-      size.textContent = e.db ? 'Verdi KDB' : e.dir ? '' : opSize(e.size);
+      size.textContent = e.db ? 'Verdi KDB' : e.dir ? '' : /\.wvrc$/i.test(e.name) ? 'saved view' : opSize(e.size);
       row.append(name, size);
       if (e.db) row.onclick = () => opRtlChoose(e.path);
       else if (e.dir) row.onclick = () => opList(host, e.path);
@@ -2402,7 +2733,7 @@ async function opList(host, path) {
     }
     const files = d.entries.filter((e) => !e.dir).length;
     if (rtl) opMsg(`${host || OP.local}: click a filelist (.f), a design .json / .xml, a Verdi KDB (work.lib++, simv.daidir), or press Use this folder` + (d.more ? ' (list cut short)' : ''));
-    else opMsg(`${host || OP.local}: ${files} waveform file${files === 1 ? '' : 's'} here` + (d.more ? ' (list cut short)' : ''));
+    else opMsg(`${host || OP.local}: ${files} waveform file${files === 1 ? '' : 's'} here (a .wvrc opens the dump on its 'dump' line, with its view)` + (d.more ? ' (list cut short)' : ''));
   } catch (err) {
     if (seq !== OP.seq) return;
     opMsg(err.message + (host ? '  (ssh must log in without a prompt: a key with ssh-agent, and a known host key)' : ''), true);
