@@ -32,6 +32,7 @@ line.
     arrow   u_bru.mispredict_valid@A  ->  u_rob.flush_valid@B  "4 cycles"
     comment u_rob.flush_valid@B  "expected at A+2"
     comment @A "on the time axis"
+    comment u_rob.flush_valid@B "here" pos=40,-30   # its box, moved (pixels from the point)
 
 Times:
     1234c / 1234cyc   cycle 1234 (the rising edge of the clock)
@@ -309,10 +310,21 @@ class Reader:
             {"from": a, "to": b, "label": " ".join(args[2:]), "color": color(opts.get("color"))})
 
     def cmd_comment(self, args, opts):
-        self._need(args, 2, "comment SIGNAL@TIME TEXT [color=..]")
+        self._need(args, 2, "comment SIGNAL@TIME TEXT [color=..] [pos=DX,DY]")
         p = self.point(args[0])
-        self.st.setdefault("comments", []).append(
-            dict(p, text=" ".join(args[1:]).replace("\\n", "\n"), color=color(opts.get("color"))))
+        c = dict(p, text=" ".join(args[1:]).replace("\\n", "\n"), color=color(opts.get("color")))
+        if opts.get("pos"):
+            c.update(comment_pos(opts["pos"]))
+        self.st.setdefault("comments", []).append(c)
+
+
+def comment_pos(text):
+    """pos=DX,DY: where a comment's box sits, in pixels from its point
+    (moved by dragging it in the viewer); without it the box is placed for you."""
+    m = re.fullmatch(r"(-?\d+),(-?\d+)", text.strip())
+    if not m:
+        raise RcError("pos must be DX,DY in pixels, e.g. pos=40,-30")
+    return {"dx": int(m.group(1)), "dy": int(m.group(2))}
 
 
 def is_nwave(text):
@@ -426,7 +438,8 @@ def write(state, wave, timeline, dump=None):
         out.append("arrow   %s -> %s%s%s" % (pt(a["from"]), pt(a["to"]),
                                              " " + _q(a["label"]) if a.get("label") else "", col(a.get("color"))))
     for c in state.get("comments", []):
-        out.append("comment %s %s%s" % (pt(c), _q(c["text"].replace("\n", "\\n")), col(c.get("color"))))
+        pos = " pos=%d,%d" % (c["dx"], c["dy"]) if c.get("dx") is not None and c.get("signal") else ""
+        out.append("comment %s %s%s%s" % (pt(c), _q(c["text"].replace("\n", "\\n")), col(c.get("color")), pos))
     for a in state.get("annotations", []):
         out.append("comment @%s %s" % (tt(a["time"]), _q(a.get("label") or "*")))
     return "\n".join(out) + "\n"

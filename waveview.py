@@ -661,6 +661,19 @@ class Hub:
         elif a.get("index") is not None and 0 <= int(a["index"]) < len(lst):
             del lst[int(a["index"])]
 
+    def op_move_comment(self, a):
+        """Put a comment's box at dx, dy pixels from its point (dragged in the
+        viewer); reset puts it back where the viewer places it."""
+        lst = self.state["comments"]
+        i = int(a.get("index", -1))
+        if not 0 <= i < len(lst):
+            raise wq.QueryError("no comment #%s" % a.get("index"))
+        if a.get("reset"):
+            lst[i].pop("dx", None)
+            lst[i].pop("dy", None)
+        else:
+            lst[i]["dx"], lst[i]["dy"] = int(a["dx"]), int(a["dy"])
+
     def op_set_signals(self, a):
         out = []
         for s in a.get("signals", []):
@@ -2630,6 +2643,14 @@ def run_selftest():
           and len(hub4.state["arrows"]) == 1)
     hub4.apply("unmark", {"kind": "cursors", "name": "A"})
     check("wvrc: unmark", [c["name"] for c in hub4.state["cursors"]] == ["B"])
+    hub4.load_wvrc("comment req@B \"moved\" pos=40,-30", merge=True)
+    moved = hub4.state["comments"][-1]
+    check("comment: pos from a .wvrc", (moved["dx"], moved["dy"]) == (40, -30))
+    check("comment: pos written back", 'pos=40,-30' in hub4.export_wvrc())
+    hub4.apply("move_comment", {"index": len(hub4.state["comments"]) - 1, "dx": 5, "dy": 6})
+    check("comment: moved", (moved["dx"], moved["dy"]) == (5, 6))
+    hub4.apply("move_comment", {"index": len(hub4.state["comments"]) - 1, "reset": True})
+    check("comment: reset", "dx" not in moved)
     # a struct read by member in the source: the member's dump names
     check("member: path after an identifier", [member_path(r) for r in (".op1;", " . rn.uop.pc +", "[2].valid", "[i].x", "")]
           == ["op1", "rn.uop.pc", "[2].valid", "", ""])

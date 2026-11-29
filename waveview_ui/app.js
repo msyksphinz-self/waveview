@@ -1270,8 +1270,12 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     const lines = c.text.split('\n');
     const tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 10, th = lines.length * 14 + 6;
     let bx = x + 16, by = y - ROW / 2 - th - 4;
-    if (bx + tw > W - 2) bx = x - 16 - tw;
-    if (by < RULER + 2) by = y + ROW / 2 + 4;
+    if (S.cmove && S.cmove.index === i) { bx = x + S.cmove.dx; by = y + S.cmove.dy; }  // being dragged
+    else if (c.dx != null) { bx = x + c.dx; by = y + c.dy; }  // where it was dragged to
+    else {
+      if (bx + tw > W - 2) bx = x - 16 - tw;
+      if (by < RULER + 2) by = y + ROW / 2 + 4;
+    }
     ctx.strokeStyle = col; ctx.fillStyle = col;
     ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(x, y);
@@ -1281,6 +1285,8 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     ctx.fillStyle = col; ctx.textAlign = 'left';
     lines.forEach((l, k) => ctx.fillText(l, bx + 5, by + 10 + k * 14));
     S.hits.push({ kind: 'comments', index: i, x0: Math.min(bx, x - 5), y0: Math.min(by, y - 5), x1: Math.max(bx + tw, x + 5), y1: Math.max(by + th, y + 5) });
+    // the box itself: dragging it moves it (checked first, it is pushed last)
+    S.hits.push({ kind: 'comments', index: i, box: true, ox: bx - x, oy: by - y, x0: bx, y0: by, x1: bx + tw, y1: by + th });
   });
   // the arrow being placed
   if (S.arrowFrom && S.mouse) {
@@ -1369,8 +1375,10 @@ function markMenu(e) {
     items.push({ label: 'Edit comment…', fn: () => {
       const c = st.comments[h.index], txt = prompt('Comment (\\n for a new line)', c.text.replace(/\n/g, '\\n'));
       if (txt == null) return;
-      cmd('unmark', { kind: 'comments', index: h.index }).then(() => rcLines(`comment ${rcq((c.signal || '') + '@' + c.time)} ${rcq(txt)}${c.color ? ' color=' + c.color : ''}`));
+      const pos = c.signal && c.dx != null ? ` pos=${c.dx},${c.dy}` : '';
+      cmd('unmark', { kind: 'comments', index: h.index }).then(() => rcLines(`comment ${rcq((c.signal || '') + '@' + c.time)} ${rcq(txt)}${c.color ? ' color=' + c.color : ''}${pos}`));
     } });
+    if (st.comments[h.index] && st.comments[h.index].dx != null) items.push({ label: 'Put the comment box back in place', fn: () => cmd('move_comment', { index: h.index, reset: true }) });
     items.push({ label: 'Remove comment', fn: () => cmd('unmark', { kind: 'comments', index: h.index }) });
   }
   if (items.length) items.push(null);
@@ -1588,15 +1596,29 @@ canvas.addEventListener('mousedown', (e) => {
   if (S.arrowFrom && e.button === 0) { e.preventDefault(); finishArrow(x, y); return; }
   if (e.button === 1 || (e.button === 0 && e.shiftKey)) { e.preventDefault(); setMarker(Math.round(xToT(x))); return; }
   if (e.button !== 0) return;
+  const h = hitAt(x, y);
+  if (h && h.box) { e.preventDefault(); S.cmove = { index: h.index, x0: x, y0: y, ox: h.ox, oy: h.oy, dx: h.ox, dy: h.oy, moved: false }; return; }
   S.drag = { x0: x, x1: x, y, moved: false };
 });
 canvas.addEventListener('mousemove', (e) => {
+  if (!S.arrowFrom && !S.drag && !S.cmove) {
+    const rect = canvas.getBoundingClientRect(), h = hitAt(e.clientX - rect.left, e.clientY - rect.top);
+    canvas.style.cursor = h && h.box ? 'move' : '';
+  }
   if (!S.arrowFrom) return;
   const rect = canvas.getBoundingClientRect();
   S.mouse = { x: e.clientX - rect.left, y: e.clientY - rect.top };
   draw();
 });
 window.addEventListener('mousemove', (e) => {
+  if (S.cmove) {
+    const rect = canvas.getBoundingClientRect(), m = S.cmove;
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    m.dx = Math.round(m.ox + x - m.x0); m.dy = Math.round(m.oy + y - m.y0);
+    if (Math.abs(x - m.x0) + Math.abs(y - m.y0) > 2) m.moved = true;
+    draw();
+    return;
+  }
   if (!S.drag) return;
   const rect = canvas.getBoundingClientRect();
   S.drag.x1 = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
@@ -1604,6 +1626,17 @@ window.addEventListener('mousemove', (e) => {
   draw();
 });
 window.addEventListener('mouseup', (e) => {
+  if (S.cmove) {
+    const m = S.cmove;
+    S.cmove = null;
+    if (m.moved) {
+      const c = S.state && S.state.comments[m.index];
+      if (c) { c.dx = m.dx; c.dy = m.dy; }  // until the server's state comes back
+      cmd('move_comment', { index: m.index, dx: m.dx, dy: m.dy });
+    }
+    draw();
+    return;
+  }
   const d = S.drag;
   if (!d) return;
   S.drag = null;
