@@ -1197,11 +1197,31 @@ function tag(text, x, y, col, C, align) {
   return [x0, y - 7, x0 + tw, y + 7];
 }
 
+// Tags along one edge of the canvas, left to right: a tag that would overlap
+// the one before it goes to the next lane (up from the bottom, down from the
+// top), so that every label stays readable. Kept inside the canvas.
+const TAG_LANE = 16;
+function laneTags(items, W) {
+  const lanes = [];  // right edge of the last tag in each lane
+  items.sort((a, b) => a.x - b.x);
+  for (const it of items) {
+    it.w = ctx.measureText(it.text).width + 8;
+    let x0 = it.center ? it.x - it.w / 2 : it.x;
+    x0 = Math.max(2, Math.min(x0, W - it.w - 2));
+    let k = lanes.findIndex((r) => r + 3 <= x0);
+    if (k < 0) { k = lanes.length; lanes.push(0); }
+    lanes[k] = x0 + it.w;
+    it.x0 = x0; it.lane = k;
+  }
+  return items;
+}
+
 function drawMarks(st, W, H, X, C, scrollTop) {
   S.hits = [];
   if (!st) return;
   ctx.lineWidth = 1;
   // named cursors: a solid line and a tag at the bottom
+  const ctags = [];
   (st.cursors || []).forEach((c) => {
     const x = Math.round(X(c.time)) + 0.5;
     if (x < -200 || x > W + 200) return;
@@ -1209,19 +1229,29 @@ function drawMarks(st, W, H, X, C, scrollTop) {
     ctx.globalAlpha = 0.85;
     ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke();
     ctx.globalAlpha = 1;
-    const b = tag(c.name + (c.label ? ' ' + c.label : ''), x, H - 28, c.color || C.ann, C, 'center');
-    S.hits.push({ kind: 'cursors', name: c.name, x0: Math.min(b[0], x - 4), y0: RULER, x1: Math.max(b[2], x + 4), y1: H });
+    if (x >= 0 && x <= W) ctags.push({ x, text: c.name + (c.label ? ' ' + c.label : ''), center: true, c });
+    else S.hits.push({ kind: 'cursors', name: c.name, x0: x - 4, y0: RULER, x1: x + 4, y1: H });
   });
+  for (const t of laneTags(ctags, W)) {
+    const y = H - 28 - t.lane * TAG_LANE;
+    const b = tag(t.text, t.x0, y, t.c.color || C.ann, C);
+    S.hits.push({ kind: 'cursors', name: t.c.name, x0: t.x - 4, y0: RULER, x1: t.x + 4, y1: H });
+    S.hits.push({ kind: 'cursors', name: t.c.name, x0: b[0], y0: b[1], x1: b[2], y1: b[3] });
+  }
   // comments on the time axis: like labels, in the comment's color
+  const atags = [];
   (st.comments || []).forEach((c, i) => {
     if (c.signal) return;
     const x = Math.round(X(c.time)) + 0.5, col = c.color || C.comment;
     if (x < -300 || x > W) return;
     ctx.strokeStyle = col; ctx.setLineDash([2, 3]);
     ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
-    const b = tag(c.text.split('\n')[0], x, RULER + 6.5, col, C);
-    S.hits.push({ kind: 'comments', index: i, x0: b[0] - 4, y0: b[1], x1: b[2], y1: b[3] });
+    atags.push({ x, text: c.text.split('\n')[0], col, i });
   });
+  for (const t of laneTags(atags, W)) {
+    const b = tag(t.text, t.x0, RULER + 6.5 + t.lane * TAG_LANE, t.col, C);
+    S.hits.push({ kind: 'comments', index: t.i, x0: b[0] - 4, y0: b[1], x1: b[2], y1: b[3] });
+  }
   ctx.save();
   ctx.beginPath(); ctx.rect(0, RULER, W, H - RULER); ctx.clip();
   // arrows: a gentle curve from one transition to another
