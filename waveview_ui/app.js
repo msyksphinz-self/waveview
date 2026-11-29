@@ -1131,6 +1131,17 @@ function drawNow() {
     }
   }
   drawMarks(st, W, H, X, C, scrollTop);
+  // the transition a click would snap the cursor to
+  if (S.hoverSnap && !S.drag) {
+    const x = Math.round(X(S.hoverSnap.t)) + 0.5, top = RULER + S.hoverSnap.row * ROW - scrollTop;
+    if (x >= 0 && x <= W && top + ROW > RULER) {
+      ctx.strokeStyle = C.cursor; ctx.globalAlpha = 0.45; ctx.setLineDash([2, 3]);
+      ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = 1; ctx.fillStyle = C.cursor;
+      const y = top + ROW / 2;
+      ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x + 4, y); ctx.lineTo(x, y + 4); ctx.lineTo(x - 4, y); ctx.closePath(); ctx.fill();
+    }
+  }
   // marker and cursor
   const vline = (t, col, dash) => {
     if (t == null) return;
@@ -1334,17 +1345,42 @@ function hitAt(x, y) {
   return null;
 }
 
-// a time from a mouse x, snapped to a clock edge within a few pixels
-function snapT(x) {
-  const t = xToT(x), E = edgesInView();
-  if (E && E.edges) {
-    const px = canvasW() / (S.view[1] - S.view[0]);
-    let best = null;
-    for (const e of E.edges) if (Math.abs(e - t) * px < 6 && (best == null || Math.abs(e - t) < Math.abs(best - t))) best = e;
-    if (best != null) return best;
+// A time from a mouse position, snapped: to a transition of the signal on
+// that row within SNAP_PX pixels, else to a clock edge within a few pixels,
+// else the time under the mouse. snapAt also says what it snapped to.
+const SNAP_PX = 8;
+function rowChanges(name) {
+  // the times where the row's value changes, from the tiles drawn now; not
+  // inside a dense stretch (zoomed out, its changes are not there one by one)
+  const d = rowData(name, slots());
+  const out = [];
+  for (let k = 1; k < d.pts.length; k++) {
+    const t = d.pts[k][0];
+    if (d.pts[k][1] === d.pts[k - 1][1] || d.dense.some((s) => s[0] <= t && t < s[1])) continue;
+    out.push(t);
   }
-  return Math.round(t);
+  return out;
 }
+function snapAt(x, y) {
+  const t = xToT(x), px = canvasW() / (S.view[1] - S.view[0]);
+  const nearest = (ts, lim) => {
+    let best = null;
+    for (const e of ts) if (Math.abs(e - t) * px <= lim && (best == null || Math.abs(e - t) < Math.abs(best - t))) best = e;
+    return best;
+  };
+  const i = y == null ? -1 : rowAtY(y);
+  if (i >= 0 && !isDiv(S.rows[i])) {
+    const e = nearest(rowChanges(S.rows[i].name), SNAP_PX);
+    if (e != null) return { t: e, kind: 'edge' };
+  }
+  const E = edgesInView();
+  if (E && E.edges) {
+    const e = nearest(E.edges, 6);
+    if (e != null) return { t: e, kind: 'clock' };
+  }
+  return { t: Math.round(t), kind: null };
+}
+function snapT(x, y) { return snapAt(x, y).t; }
 
 // rc lines go through the server's parser, the same one a .wvrc file uses
 const rcq = (text) => JSON.stringify(text);
@@ -1358,7 +1394,7 @@ function markMenu(e) {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
   const i = rowAtY(y), sig = i >= 0 && !isDiv(S.rows[i]) ? S.rows[i].name : '';
-  const t = snapT(x), at = rcq(sig + '@' + t);
+  const t = snapT(x, y), at = rcq(sig + '@' + t);
   const h = hitAt(x, y);
   const st = S.state || {};
   const items = [];
@@ -1407,7 +1443,7 @@ function finishArrow(x, y) {
   if (i < 0 || isDiv(S.rows[i])) { toast('Point the arrow at a signal row'); draw(); return; }
   const label = prompt('Arrow label (optional)', '');
   if (label == null) { draw(); return; }
-  rcLines(`arrow ${rcq(a.signal + '@' + a.t)} ${rcq(S.rows[i].name + '@' + snapT(x))}${label ? ' ' + rcq(label) : ''}`);
+  rcLines(`arrow ${rcq(a.signal + '@' + a.t)} ${rcq(S.rows[i].name + '@' + snapT(x, y))}${label ? ' ' + rcq(label) : ''}`);
 }
 
 function jumpCursor(dir) {
@@ -1594,7 +1630,7 @@ canvas.addEventListener('mousedown', (e) => {
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
   if (S.arrowFrom && e.button === 0) { e.preventDefault(); finishArrow(x, y); return; }
-  if (e.button === 1 || (e.button === 0 && e.shiftKey)) { e.preventDefault(); setMarker(Math.round(xToT(x))); return; }
+  if (e.button === 1 || (e.button === 0 && e.shiftKey)) { e.preventDefault(); setMarker(snapT(x, y)); return; }
   if (e.button !== 0) return;
   const h = hitAt(x, y);
   if (h && h.box) { e.preventDefault(); S.cmove = { index: h.index, x0: x, y0: y, ox: h.ox, oy: h.oy, dx: h.ox, dy: h.oy, moved: false }; return; }
@@ -1602,8 +1638,13 @@ canvas.addEventListener('mousedown', (e) => {
 });
 canvas.addEventListener('mousemove', (e) => {
   if (!S.arrowFrom && !S.drag && !S.cmove) {
-    const rect = canvas.getBoundingClientRect(), h = hitAt(e.clientX - rect.left, e.clientY - rect.top);
+    const rect = canvas.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const h = hitAt(x, y);
     canvas.style.cursor = h && h.box ? 'move' : '';
+    // where a click would put the cursor, when that is a transition of this row
+    const s = y > RULER ? snapAt(x, y) : { kind: null };
+    const hs = s.kind === 'edge' ? { t: s.t, row: rowAtY(y) } : null;
+    if ((hs && (!S.hoverSnap || S.hoverSnap.t !== hs.t || S.hoverSnap.row !== hs.row)) || (!hs && S.hoverSnap)) { S.hoverSnap = hs; draw(); }
   }
   if (!S.arrowFrom) return;
   const rect = canvas.getBoundingClientRect();
@@ -1647,11 +1688,12 @@ window.addEventListener('mouseup', (e) => {
     const i = rowAtY(d.y);
     if (i >= 0 && !(e.ctrlKey || e.metaKey)) { if (!S.selected.has(S.rows[i].name) || S.selected.size > 1) selectRow(i, null); }
     else if (i >= 0) selectRow(i, e);
-    setCursor(Math.round(xToT(d.x0)));
+    setCursor(snapT(d.x0, d.y));
   }
   draw();
 });
 canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); S.arrowFrom = null; markMenu(e); });
+canvas.addEventListener('mouseleave', () => { if (S.hoverSnap) { S.hoverSnap = null; draw(); } });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
@@ -2146,12 +2188,19 @@ function scrollToLine(line) {
 // clock edge is highlighted
 let annTimer = null;
 // the member path right after an identifier: ".rn.uop.pc" -> "rn.uop.pc",
-// "[2].valid" -> "[2].valid"; a variable index ends it (same as the server)
+// "[2].valid" -> "[2].valid"; an index that is not a number (a genvar in a
+// generate loop) is every element: "[w_idx].valid" -> "[*].valid"; a part
+// select ([0 +: BW]) ends it (same as the server)
 function memberPath(rest) {
-  const re = /^\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(\d+)\s*\])/;
+  const re = /^\s*(?:\.\s*([A-Za-z_]\w*)|\[([^\[\]:]*)\])/;
   let out = '', m;
   while ((m = re.exec(rest))) {
-    out += m[1] ? (out ? '.' + m[1] : m[1]) : `[${m[2]}]`;
+    if (m[1]) out += out ? '.' + m[1] : m[1];
+    else {
+      const ix = m[2].trim();
+      if (!ix) break;
+      out += /^\d+$/.test(ix) ? `[${ix}]` : '[*]';
+    }
     rest = rest.slice(m[0].length);
   }
   return out;
@@ -2161,7 +2210,14 @@ function memberTail(full, name) {
   const m = new RegExp('\\.' + name.replace(/[$]/g, '\\$') + '(?=$|[.[])').exec(full);
   return m ? full.slice(m.index + m[0].length).replace(/^\./, '') : '';
 }
-const memberIn = (tail, p) => tail === p || tail.startsWith(p + '.') || tail.startsWith(p + '[');
+// a dump name's tail against a member path: null, or the element numbers that
+// [*] stood for and what is left inside the member ("[1].valid" vs "[*]" -> {idx: [1], rest: "valid"})
+function memberMatch(tail, p) {
+  const src = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\[\\\*\\\]/g, '\\[(\\d+)\\]');
+  const m = new RegExp('^' + src + '(?=$|[.[])').exec(tail);
+  return m ? { idx: m.slice(1), rest: tail.slice(m[0].length).replace(/^\./, '') } : null;
+}
+const memberIn = (tail, p) => !!memberMatch(tail, p);
 
 // the dump names one occurrence shows: those of its member (x.op1) when the
 // dump has them, else the whole identifier
@@ -2212,7 +2268,12 @@ function srcAnnot() {
         if (bits == null) continue;
         // what is left after the member the code names: [0], .valid, gen_x[1]...
         let tail = memberTail(n, name);
-        if (path) tail = tail.slice(path.length).replace(/^\./, '');
+        if (path) {
+          // keep only what the code does not say: the element a genvar picks, and fields inside the member
+          const mm = memberMatch(tail, path);
+          const ix = mm ? mm.idx.map((i) => `[${i}]`).join('') : '';
+          tail = mm ? ix + (mm.rest ? (ix && !mm.rest.startsWith('[') ? '.' : '') + mm.rest : '') : tail;
+        }
         // parameters read better in decimal
         parts.push((tail ? tail + '=' : '') + fmtVal(bits, bits.length, params.has(name) ? 'dec' : 'hex'));
         if (before.values[n] !== bits) chg = true;

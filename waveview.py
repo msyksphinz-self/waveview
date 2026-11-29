@@ -101,18 +101,24 @@ def registry_dir():
 # ---------------------------------------------------------------------------
 
 
-_MEMBER = re.compile(r"\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(\d+)\s*\])")
+_MEMBER = re.compile(r"\s*(?:\.\s*([A-Za-z_]\w*)|\[([^\[\]:]*)\])")
 
 
 def member_path(rest):
     """The member path right after an identifier in the source: ".rn.uop.pc"
-    -> "rn.uop.pc", "[2].valid" -> "[2].valid". A variable index ends it."""
+    -> "rn.uop.pc", "[2].valid" -> "[2].valid". An index that is not a
+    number (a genvar in a generate loop: i_wb[w_idx].valid) stands for every
+    element: "[*].valid". A part select ([0 +: BW], [7:0]) ends the path."""
     out, pos = "", 0
     while True:
         m = _MEMBER.match(rest, pos)
-        if not m:
+        if not m or (m.group(1) is None and not m.group(2).strip()):
             return out
-        out += ("." + m.group(1) if out else m.group(1)) if m.group(1) else "[%s]" % m.group(2)
+        if m.group(1):
+            out += "." + m.group(1) if out else m.group(1)
+        else:
+            ix = m.group(2).strip()
+            out += "[%s]" % (ix if ix.isdigit() else "*")
         pos = m.end()
 
 
@@ -123,8 +129,13 @@ def member_tail(full, name):
     return ""
 
 
+def _member_re(path):
+    return re.compile(re.escape(path).replace(r"\[\*\]", r"\[\d+\]") + r"(?=$|[.\[])")
+
+
 def member_matches(tail, path):
-    return tail == path or tail.startswith(path + ".") or tail.startswith(path + "[")
+    """Whether a dump name's tail is the member, or inside it; [*] is any element."""
+    return bool(_member_re(path).match(tail))
 
 
 class Hub:
@@ -2652,12 +2663,16 @@ def run_selftest():
     hub4.apply("move_comment", {"index": len(hub4.state["comments"]) - 1, "reset": True})
     check("comment: reset", "dx" not in moved)
     # a struct read by member in the source: the member's dump names
-    check("member: path after an identifier", [member_path(r) for r in (".op1;", " . rn.uop.pc +", "[2].valid", "[i].x", "")]
-          == ["op1", "rn.uop.pc", "[2].valid", "", ""])
+    check("member: path after an identifier",
+          [member_path(r) for r in (".op1;", " . rn.uop.pc +", "[2].valid", "[w_idx].valid;", "[w_idx].rob_id[0 +: BW]",
+                                    "[BW +: RW]", "[7:0]", "")]
+          == ["op1", "rn.uop.pc", "[2].valid", "[*].valid", "[*].rob_id", "", "", ""])
     check("member: tail of a dump name", member_tail("tb.u.x.rn.valid", "x") == "rn.valid"
           and member_tail("tb.x.u.x2.a", "x2") == "a" and member_tail("tb.u.x[2].v", "x") == "[2].v")
     check("member: matching", member_matches("rn.uop.pc", "rn.uop") and member_matches("op1", "op1")
-          and not member_matches("op10", "op1"))
+          and not member_matches("op10", "op1")
+          and member_matches("[3].valid", "[*].valid") and not member_matches("[3].valid_n", "[*].valid")
+          and member_matches("[1]", "[*]") and member_matches("[1].a.b", "[*].a"))
     # dividers and blank rows in the signal list
     hub6 = Hub(path, rtl=None)
     hub6.load_wvrc('divider "the bus"\nsignal tb_wave.dut.req\nblank\nsignal tb_wave.dut.data\n')
