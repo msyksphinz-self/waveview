@@ -1362,7 +1362,7 @@ class Hub:
             return node
 
         names = getattr(self.wave, "names", None)
-        counts = getattr(names, "meta", {}).get("scopes") if names is not None else None
+        counts = names.scopes if names is not None else None  # the server's per-scope summary
         if counts:
             for scope, n in counts.items():
                 node = node_for(scope.split("."))
