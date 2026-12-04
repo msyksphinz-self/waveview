@@ -51,10 +51,23 @@ class Export:
         self.lang = lang
         self.root = root
         self.modules = {}   # key -> module dict
-        self.hier = {}      # instance path -> key
+        self.tops = {}      # top instance name -> key; the tree below is in each module's "kids"
+        self.walked = set()  # module keys whose subtree is done: the same parameters elaborate the same tree
         self.files = set()
+        self.file_list = []  # locations name their file by its index here
+        self.file_index = {}
         self.texts = {}
         self.unknown = {}
+        self.instances = 0
+
+    def fi(self, path):
+        """Index of a file in the design's file list (format 2 locations)."""
+        rel = self.rel(path)
+        k = self.file_index.get(rel)
+        if k is None:
+            k = self.file_index[rel] = len(self.file_list)
+            self.file_list.append(rel)
+        return k
 
     # -- files ---------------------------------------------------------------
 
@@ -192,7 +205,7 @@ class Export:
         dline = _try(scope, "def_line_no") or _try(scope, "line_no") or 1
         self.files.add(dfile)
         m = {"orig": name, "file": self.rel(dfile), "line": dline, "end": self.end_of(dfile, dline),
-             "ports": [], "params": [], "decls": {}, "drivers": {}, "loads": {}, "gen": {}, "instances": {}}
+             "ports": [], "params": [], "decls": {}, "drivers": {}, "gen": {}, "instances": {}, "kids": {}}
         self.modules[key] = m
         declared = set()
 
@@ -204,7 +217,7 @@ class Export:
             f = _try(h, "file") or dfile
             ln = _try(h, "line_no") or dline
             self.files.add(f)
-            m["decls"][n] = [self.rel(f), ln, self.col_of(f, ln, n), kind]
+            m["decls"][n] = [self.fi(f), ln, self.col_of(f, ln, n), kind]
 
         m["kind"] = "interface" if _type(scope) == "npiInterface" else "module"
         m["ifports"] = {}
@@ -244,7 +257,8 @@ class Export:
                 decl(h, "decl")
 
         self.drivers_in(scope, m, dfile)
-        # generate scopes and instances are filled by walk(); loads at the end
+        # generate scopes and instances are filled by walk(); the loads are
+        # not exported: Periscope reads them from the module's text when asked
         return key
 
     def drivers_in(self, scope, m, dfile):
@@ -253,7 +267,7 @@ class Export:
 
         def drive(n, f, ln, kind):
             self.files.add(f)
-            m["drivers"].setdefault(n, []).append([self.rel(f), ln, self.col_of(f, ln, n), kind])
+            m["drivers"].setdefault(n, []).append([self.fi(f), ln, self.col_of(f, ln, n), kind])
 
         for a in _try(scope, "cont_assign_handles") or []:
             f = _try(a, "file") or dfile
@@ -279,41 +293,41 @@ class Export:
 
     def finish(self):
         """Drivers of names that are not declared are dropped (a hierarchical
-        or package name), then the loads are read from the text."""
-        for m in self.modules.values():
+        or package name); a module whose body came out the same as another
+        one's (a parameter set that changed nothing) refers to it."""
+        bodies = {}
+        for key, m in list(self.modules.items()):
             m["drivers"] = {n: v for n, v in m["drivers"].items() if n in m["decls"]}
-            self.loads_from_text(m)
+            m.pop("_gen_seen", None)
+            body = json.dumps(m, sort_keys=True, separators=(",", ":"))
+            if body in bodies:
+                self.modules[key] = {"same": bodies[body]}
+            else:
+                bodies[body] = key
 
     def has_edge(self, proc):
         text = _try(proc, "decompile") or ""
         return bool(re.search(r"\b(posedge|negedge)\b", text.split("\n")[0] if text else ""))
 
-    def loads_from_text(self, m):
-        """Every read of a declared name inside the module's text: the
-        identifiers that are not a declaration, a driver position or a port
-        name in a connection (.clk(...)). Run once the module is complete."""
-        lines = self.text(self.absf(m["file"]))
-        taken = {(l[1], l[2]) for l in m["decls"].values()} | {(x[1], x[2]) for v in m["drivers"].values() for x in v}
-        m["loads"] = {}
-        for ln in range(m["line"], min(m["end"], len(lines)) + 1):
-            code = re.sub(r"//.*", "", lines[ln - 1])
-            for mo in IDENT.finditer(code):
-                n = mo.group(0)
-                if n in m["decls"] and (ln, mo.start()) not in taken and not code[:mo.start()].rstrip().endswith("."):
-                    m["loads"].setdefault(n, []).append([m["file"], ln, mo.start(), "read"])
-
     # -- hierarchy -----------------------------------------------------------
 
-    def walk(self, scope, path, parent_key, gen=None):
-        """scope: a module instance; registers it in the hierarchy and its
-        children in the parent's module."""
+    def walk(self, scope):
+        """scope: a module instance. Its module, with the tree below it
+        taken once per module key: the same parameters elaborate the same
+        generate blocks and instances, however many times it is used."""
         key = self.module_of(scope)
-        self.hier[path] = key
+        self.instances += 1
+        if key in self.walked:
+            return key
+        self.walked.add(key)
         m = self.modules[key]
-        self.children(scope, path, m, None)
+        self.children(scope, m, None, m["kids"])
         return key
 
-    def children(self, scope, path, m, gen):
+    def children(self, scope, m, gen, node):
+        """The scopes inside scope: instances go into m's instances and, by
+        their elaborated name (with the array index), into the tree node;
+        generate scopes become a node of their own below it."""
         for s in _try(scope, "internal_scope_handles") or []:
             t = _type(s)
             n = _name(s).split(".")[-1]
@@ -329,7 +343,7 @@ class Export:
                     m["instances"][base] = {"module": ikey, "file": self.rel(f), "line": ln,
                                             "col": self.col_of(f, ln, base), "gen": gen, "wildcard": False,
                                             "conns": self.conns(s, f)}
-                self.walk(s, path + "." + n, m)
+                node[n] = self.walk(s)
             elif t in ("npiGenScope", "npiGenScopeArray", "npiGenerateScope", "npiNamedBegin", "npiNamedFork"):
                 label = re.sub(r"\[.*\]$", "", n)
                 if t != "npiGenScopeArray":
@@ -337,7 +351,12 @@ class Export:
                     self.decls_in_gen(s, m)
                     if not self.seen_gen(m, label):
                         self.drivers_in(s, m, self.absf(m["file"]))
-                self.children(s, path + "." + n, m, label)
+                sub = node.get(n)
+                if not isinstance(sub, dict):
+                    sub = node[n] = {}
+                self.children(s, m, label, sub)
+                if not sub:
+                    del node[n]  # a generate scope with signals only: the module's gen labels cover it
             else:
                 self.unknown[t] = self.unknown.get(t, 0) + 1
 
@@ -358,7 +377,8 @@ class Export:
                     continue
                 f = _try(h, "file") or ""
                 ln = _try(h, "line_no") or 0
-                m["decls"][n] = [self.rel(f), ln, self.col_of(f, ln, n), "decl"]
+                self.files.add(f)
+                m["decls"][n] = [self.fi(f), ln, self.col_of(f, ln, n), "decl"]
 
     def expr_ids(self, h, depth=0):
         """The identifiers of a connected expression, an index wrapped in
@@ -435,11 +455,11 @@ class Export:
 
     def doc(self):
         self.finish()
-        for m in self.modules.values():
-            m.pop("_gen_seen", None)
-        return {"format": "waveview-design/1", "producer": "verdi-npi", "root": self.root,
-                "files": sorted(self.rel(f) for f in self.files if f),
-                "modules": self.modules, "hier": self.hier}
+        # the files locations refer to, in index order, then the rest (watched for changes too)
+        files = list(self.file_list)
+        files += sorted(self.rel(f) for f in self.files if f and self.rel(f) not in self.file_index)
+        return {"format": "waveview-design/2", "producer": "verdi-npi", "root": self.root,
+                "files": files, "modules": self.modules, "tops": self.tops}
 
 
 def load_args(spec):
@@ -485,12 +505,12 @@ def main(argv=None):
     ex = Export(lang, root)
     tops = lang.get_top_inst_list() or []
     for top in tops:
-        ex.walk(top, _name(top), None)
+        ex.tops[_name(top)] = ex.walk(top)
     npisys.end()
     doc = ex.doc()
     if not a.quiet:
-        sys.stderr.write("npi_export: %d modules, %d instances, %d files from %s%s\n"
-                         % (len(doc["modules"]), len(doc["hier"]), len(doc["files"]), a.kdb,
+        sys.stderr.write("npi_export: %d modules, %d instances seen, %d files from %s%s\n"
+                         % (len(doc["modules"]), ex.instances, len(doc["files"]), a.kdb,
                             "; skipped scopes: %s" % ex.unknown if ex.unknown else ""))
     data = json.dumps(doc, separators=(",", ":"))
     if a.output == "-":

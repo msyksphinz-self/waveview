@@ -31,6 +31,7 @@ Usage:
 # a build server, which may be 3.6 (RHEL 8)
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -228,7 +229,11 @@ class Module:
         self.port_dir = {}  # name -> input/output/inout
         self.decls = {}  # name -> Loc
         self.drivers = {}  # name -> [Loc]
-        self.loads = {}  # name -> [Loc]
+        self.loads = {}  # name -> [Loc]; None until read from the text (Index.loads_of)
+        # the elaborated tree below one instance of this module: scope name
+        # -> module key for an instance, -> a dict like this for a generate
+        # scope. From a design database; empty for a parsed index
+        self.kids = {}
         self.instances = {}  # name -> Instance
         self.gen_labels = {}  # label -> line
         self.params = set()
@@ -801,7 +806,7 @@ class Index:
         self.modules = {}
         self.files = list(files)
         self.errors = []
-        self.hier = {}
+        self.tops = {}  # top instance name -> module key, from a design database (the tree is in Module.kids)
         self.producer = producer
         # `include search path: +incdir+ of the filelists (collect_sources
         # attaches them), and where listed header files live
@@ -878,7 +883,7 @@ class Index:
         (module, rest) where rest are trailing components that are not
         hierarchy (struct fields of a signal), or (None, None)."""
         comps = scope.split(".") if scope else []
-        if self.hier:
+        if self.tops:
             hit = self._resolve_hier(comps)
             if hit is not None:
                 return hit
@@ -912,7 +917,7 @@ class Index:
         dump: the scope whose signals and child scopes are the ports and
         instances of a module that nothing in the index instantiates."""
         self.anchors = {}
-        if self.hier:
+        if self.tops:
             return
         kids = {}
         for n in names:
@@ -935,31 +940,89 @@ class Index:
                 self.anchors[scope] = scored[0][1]
 
     def _resolve_hier(self, comps):
-        """Exact lookup in an elaborated instance tree. The dump may carry a
-        wrapper scope the design does not (Verilator's TOP)."""
-        roots = self._roots
-        start = next((k for k, c in enumerate(comps) if c in roots), None)
-        if start is None:
+        """Exact walk down the elaborated instance tree (tops, then each
+        module's kids). The dump may carry a wrapper scope the design does
+        not (Verilator's TOP). What is left after the last module instance,
+        generate scopes aside, is a signal's struct fields or unknown."""
+        start = next((k for k, c in enumerate(comps) if c in self.tops), None)
+        if start is None or self.tops[comps[start]] not in self.modules:
             return None
-        for cut in range(len(comps), start, -1):
-            key = ".".join(comps[start:cut])
-            name = self.hier.get(key)
-            if name is None or name not in self.modules:
-                continue
-            mod = self.modules[name]
-            rest = comps[cut:]
-            while rest and self._strip(rest[0]) in mod.gen_labels:
-                rest = rest[1:]
-            return mod, rest
-        return None
+        mod = self.modules[self.tops[comps[start]]]
+        node = mod.kids
+        k = start + 1
+        while k < len(comps):
+            v = node.get(comps[k]) if node else None
+            if isinstance(v, dict):
+                node = v  # a generate scope with instances below
+            elif v is not None and v in self.modules:
+                mod = self.modules[v]
+                node = mod.kids
+            elif self._strip(comps[k]) in mod.gen_labels:
+                node = {}  # a generate scope with signals only
+            else:
+                break
+            k += 1
+        return mod, comps[k:]
+
+    def take_hier(self, hier):
+        """Fill tops and the modules' kids from a flat instance table (path
+        -> module key), the way design databases list it."""
+        for path in sorted(hier, key=lambda p: p.count(".")):
+            key = hier[path]
+            comps = path.split(".")
+            for c in range(len(comps) - 1, 0, -1):
+                parent = self.modules.get(hier.get(".".join(comps[:c])))
+                if parent is not None:
+                    node = parent.kids
+                    for g in comps[c:-1]:
+                        node = node.setdefault(g, {})
+                        if not isinstance(node, dict):
+                            break
+                    else:
+                        node[comps[-1]] = key
+                    break
+            else:
+                self.tops[path] = key
 
     @property
-    def _roots(self):
-        r = getattr(self, "_roots_cache", None)
-        if r is None or r[0] != len(self.hier):
-            r = (len(self.hier), {k.split(".")[0] for k in self.hier})
-            self._roots_cache = r
-        return r[1]
+    def hier(self):
+        """The flat instance table (path -> module key), walked from the tree."""
+        out = {}
+
+        def walk(path, node):
+            for name, v in node.items():
+                if isinstance(v, dict):
+                    walk(path + "." + name, v)
+                else:
+                    out[path + "." + name] = v
+                    if v in self.modules:
+                        walk(path + "." + name, self.modules[v].kids)
+        for top, key in self.tops.items():
+            out[top] = key
+            if key in self.modules:
+                walk(top, self.modules[key].kids)
+        return out
+
+    def loads_of(self, mod):
+        """Where a module reads its signals. A design database export leaves
+        them out (they are most of its size): they are found in the module's
+        text the first time they are asked for."""
+        if mod.loads is None:
+            mod.loads = {}
+            try:
+                text = self.read_text(mod.file)
+            except (OSError, ValueError):
+                return mod.loads
+            taken = {(l.line, l.col) for l in mod.decls.values()}
+            taken |= {(x.line, x.col) for v in mod.drivers.values() for x in v}
+            lines = text.split("\n")
+            for line, col, name in ident_at_file(text):
+                if line < mod.line or line > mod.end_line or name not in mod.decls or (line, col) in taken:
+                    continue
+                if lines[line - 1][:col].rstrip().endswith("."):
+                    continue  # a port name in a connection, .clk(...)
+                mod.loads.setdefault(name, []).append(Loc(mod.file, line, col, "read"))
+        return mod.loads
 
     def parent_scope(self, scope):
         """Scope of the module instance that contains `scope`'s instance,
@@ -998,7 +1061,7 @@ class Index:
             "decl": mod.decls[name].as_dict() if name in mod.decls else None,
             "port_dir": mod.port_dir.get(name),
             "drivers": [loc.as_dict() for loc in mod.drivers.get(name, [])],
-            "loads": [loc.as_dict() for loc in mod.loads.get(name, [])],
+            "loads": [loc.as_dict() for loc in self.loads_of(mod).get(name, [])],
         }
 
     def trace(self, scope, name, loads=False, depth=0):
@@ -1008,7 +1071,7 @@ class Index:
         if mod is None or depth > 32:
             return []
         out = []
-        table = mod.loads if loads else mod.drivers
+        table = self.loads_of(mod) if loads else mod.drivers
         for loc in table.get(name, []):
             d = loc.as_dict()
             d.update(scope=scope, signal=name)
@@ -1069,7 +1132,7 @@ class Index:
         its declarations, drivers, loads and instances point into."""
         files = [mod.file]
         for table in (mod.decls.values(), (l for v in mod.drivers.values() for l in v),
-                      (l for v in mod.loads.values() for l in v), mod.instances.values()):
+                      (l for v in (mod.loads or {}).values() for l in v), mod.instances.values()):
             for x in table:
                 if x.file not in files:
                     files.append(x.file)
@@ -1084,7 +1147,7 @@ class Index:
             raise ValueError("%s is not a file of module %s" % (file, mod.orig))
         text = self.read_text(file if other else mod.file)
         idents = []
-        sigs = set(mod.decls) | set(mod.drivers) | set(mod.loads)
+        sigs = set(mod.decls) | set(mod.drivers) | set(mod.loads or ())
         for line, col, name in ident_at_file(text):
             if not other and not mod.line <= line <= mod.end_line:
                 continue
@@ -1126,20 +1189,34 @@ class Index:
             json.dump(doc, fh, separators=(",", ":"))
 
     def _doc(self):
+        """Format 2 (docs/design_format.md): locations name their file by
+        its index in `files`, the instance tree is `tops` and each module's
+        `kids`, and a module whose body is that of another one (a parameter
+        set that changed nothing) is written as `same`."""
+        files = list(self.files)
+        fi = {f: k for k, f in enumerate(files)}
+
+        def F(f):
+            if f not in fi:
+                fi[f] = len(files)
+                files.append(f)
+            return fi[f]
+
         def locs(table):
-            return {n: [[l.file, l.line, l.col, l.kind] for l in v] for n, v in table.items()}
+            return {n: [[F(l.file), l.line, l.col, l.kind] for l in v] for n, v in table.items()}
 
         mods = {}
+        bodies = {}
         for m in self.modules.values():
-            mods[m.name] = {
+            d = {
                 "orig": m.orig, "file": m.file, "line": m.line, "end": m.end_line,
                 "kind": m.kind,
                 "ports": [[p, m.port_dir.get(p, "inout")] for p in m.ports],
                 "ifports": {p: list(v) for p, v in m.port_iface.items()},
                 "modports": m.modports,
                 "params": sorted(m.params),
-                "decls": {n: [l.file, l.line, l.col, l.kind] for n, l in m.decls.items()},
-                "drivers": locs(m.drivers), "loads": locs(m.loads),
+                "decls": {n: [F(l.file), l.line, l.col, l.kind] for n, l in m.decls.items()},
+                "drivers": locs(m.drivers),
                 "gen": m.gen_labels,
                 "instances": {
                     n: {"module": i.mtype, "file": i.file, "line": i.line, "col": i.col, "gen": i.gen,
@@ -1147,9 +1224,15 @@ class Index:
                         "conns": [[p, [[t.kind, t.text, t.line, t.col] for t in toks], ln, col]
                                   for p, toks, ln, col in i.conns]}
                     for n, i in m.instances.items()},
+                "kids": m.kids,
             }
-        return {"format": "waveview-design/1", "producer": self.producer, "root": self.root,
-                "files": self.files, "modules": mods, "hier": self.hier}
+            if m.loads is not None:
+                d["loads"] = locs(m.loads)  # a parsed index knows them (and `include files); an export leaves them out
+            body = json.dumps(d, sort_keys=True, separators=(",", ":"))
+            mods[m.name] = {"same": bodies[body]} if body in bodies else d
+            bodies.setdefault(body, m.name)
+        return {"format": "waveview-design/2", "producer": self.producer, "root": self.root,
+                "files": files, "modules": mods, "tops": self.tops}
 
     @classmethod
     def load_json(cls, path, root=None):
@@ -1157,14 +1240,36 @@ class Index:
             doc = json.load(fh)
         return cls.from_doc(doc, root=root, name=path)
 
+    @staticmethod
+    def doc_format(path):
+        """The format id of a design JSON, from its head."""
+        with open(path, "rb") as fh:
+            head = fh.read(256).decode(errors="replace")
+        m = re.search(r'"format"\s*:\s*"([^"]*)"', head)
+        return m.group(1) if m else None
+
     @classmethod
     def from_doc(cls, doc, root=None, name="design"):
-        if doc.get("format") != "waveview-design/1":
+        """Formats 1 and 2 (format 1 wrote every location's file name and a
+        flat instance table, 'hier')."""
+        if doc.get("format") not in ("waveview-design/1", "waveview-design/2"):
             raise ValueError("%s is not a Periscope design file" % name)
         idx = cls((), root=root or doc.get("root"), producer=doc.get("producer", "json"))
         idx.files = list(doc.get("files", []))
+        files = idx.files
+
+        def F(f):
+            return files[f] if isinstance(f, int) else f
+
+        def loc(v, detail=None):
+            return Loc(F(v[0]), v[1], v[2], v[3], detail)
+
+        same = {}
         for name, d in doc["modules"].items():
-            m = Module(name, d["file"], d["line"])
+            if "same" in d:
+                same[name] = d["same"]
+                continue
+            m = Module(name, F(d["file"]), d["line"])
             m.orig, m.end_line = d.get("orig", name), d.get("end", d["line"])
             m.kind = d.get("kind", "module")
             m.modports = {k: dict(v) for k, v in d.get("modports", {}).items()}
@@ -1173,18 +1278,30 @@ class Index:
                 m.ports.append(p)
                 m.port_dir[p] = dr
             m.params = set(d.get("params", []))
-            m.decls = {n: Loc(v[0], v[1], v[2], v[3], {"dir": m.port_dir[n]} if n in m.port_dir else None)
+            m.decls = {n: loc(v, {"dir": m.port_dir[n]} if n in m.port_dir else None)
                        for n, v in d.get("decls", {}).items()}
-            m.drivers = {n: [Loc(*x) for x in v] for n, v in d.get("drivers", {}).items()}
-            m.loads = {n: [Loc(*x) for x in v] for n, v in d.get("loads", {}).items()}
+            m.drivers = {n: [loc(x) for x in v] for n, v in d.get("drivers", {}).items()}
+            m.loads = {n: [loc(x) for x in v] for n, v in d["loads"].items()} if "loads" in d else None
             m.gen_labels = dict(d.get("gen", {}))
             for n, i in d.get("instances", {}).items():
-                inst = Instance(n, i["module"], i.get("file", m.file), i["line"], i.get("col", 0))
+                inst = Instance(n, i["module"], F(i.get("file", m.file)), i["line"], i.get("col", 0))
                 inst.gen, inst.wildcard = i.get("gen"), i.get("wildcard", False)
                 inst.conns = [(p, [Tok(*t) for t in toks], ln, col) for p, toks, ln, col in i.get("conns", [])]
                 m.instances[n] = inst
+            m.kids = d.get("kids", {})
             idx.modules[name] = m
-        idx.hier = dict(doc.get("hier", {}))
+        for name, base in same.items():
+            b = idx.modules.get(base)
+            if b is None:
+                continue
+            m = Module(name, b.file, b.line)  # its own name; everything else is the base module's
+            for attr in ("orig", "end_line", "kind", "modports", "port_iface", "ports", "port_dir", "params",
+                         "decls", "drivers", "loads", "gen_labels", "instances", "kids", "port_type"):
+                setattr(m, attr, getattr(b, attr))
+            idx.modules[name] = m
+        idx.tops = dict(doc.get("tops", {}))
+        if "hier" in doc and not idx.tops:
+            idx.take_hier(doc["hier"])
         idx.resolve_iface_ports()
         return idx
 
@@ -1226,13 +1343,16 @@ class Index:
             _XmlModule(m, loc).walk(xm, None, [])
             idx.modules[m.name] = m
 
+        hier = {}
+
         def cells(e):
             for c in e.findall("cell"):
-                idx.hier[_vdecode(c.get("hier"))] = c.get("submodname")
+                hier[_vdecode(c.get("hier"))] = c.get("submodname")
                 cells(c)
 
         for cs in tree.iter("cells"):
             cells(cs)
+        idx.take_hier(hier)
         for m in idx.modules.values():
             for table in (m.drivers, m.loads):
                 for v in table.values():
@@ -1437,6 +1557,14 @@ def export_verdi(spec, quiet=True):
         except OSError:
             pass
     if os.path.isfile(out) and os.stat(out).st_mtime >= newest:
+        if Index.doc_format(out) == "waveview-design/1":
+            # an export in the first format (every location with its file name, the
+            # flat instance table, the loads): rewritten once, far smaller
+            idx = Index.load_json(out)
+            for m in idx.modules.values():
+                m.loads = None
+            idx.save_json(out + ".tmp")
+            os.replace(out + ".tmp", out)
         return out
     home = verdi_home()
     if home is None:
@@ -1670,6 +1798,40 @@ def run_selftest():
     back = Index.load_json(js)
     check("design JSON round trip", back.trace("TOP.top", "w_mid") == idx.trace("TOP.top", "w_mid")
           and back.trace("TOP.top.u_leaf", "i_d") == idx.trace("TOP.top.u_leaf", "i_d"))
+    doc = idx.to_doc()
+    check("design JSON 2: locations name files by index", doc["format"] == "waveview-design/2"
+          and Index.doc_format(js) == "waveview-design/2"
+          and all(isinstance(v[0], int) for m in doc["modules"].values() if "same" not in m for v in m["decls"].values()))
+    # an export leaves the loads out: they come from the text when asked
+    for m in doc["modules"].values():
+        m.pop("loads", None)
+    lazy = Index.from_doc(doc, root=d)
+    leaf = lazy.modules["leaf"]
+    check("design JSON 2: loads read from the text on demand", leaf.loads is None
+          and [(l.line, l.kind) for l in lazy.loads_of(leaf).get("r_q", [])] == [(11, "read")]
+          and [l.line for l in leaf.loads.get("i_d", [])] == [9]
+          and any(t["line"] == 11 for t in lazy.trace("TOP.top.u_leaf", "r_q", loads=True)))
+    # the tree: tops and each module's kids stand for the flat table of format 1
+    tree = {"top": "top", "top.u_leaf": "leaf", "top.gen_lane[0].u_l": "leaf", "top.gen_lane[1].u_l": "leaf"}
+    doc2 = dict(doc, tops={})
+    for m in doc2["modules"].values():
+        m.pop("kids", None)
+    doc2["hier"] = tree
+    v1 = Index.from_doc(doc2, root=d)
+    check("design JSON 1: flat hier becomes the tree", v1.tops == {"top": "top"}
+          and v1.modules["top"].kids == {"u_leaf": "leaf", "gen_lane[0]": {"u_l": "leaf"}, "gen_lane[1]": {"u_l": "leaf"}}
+          and v1.hier == tree and v1.resolve_scope("TOP.top.gen_lane[1].u_l")[0] is v1.modules["leaf"]
+          and v1.resolve_scope("TOP.top.gen_lane[1].u_l.r_q.x") == (v1.modules["leaf"], ["r_q", "x"])
+          and v1.resolve_scope("top.gen_lane[0]") == (v1.modules["top"], [])
+          and v1.resolve_scope("top.nosuch")[1] == ["nosuch"])
+    # a module whose body is another one's (a parameter set that changed nothing) is written once
+    twin = copy.deepcopy(doc["modules"]["leaf"])
+    doc3 = dict(doc, modules=dict(doc["modules"], leaf__W8=twin))
+    doc3["modules"]["top"] = dict(doc["modules"]["top"], kids={"u_leaf": "leaf", "u_leaf2": "leaf__W8"})
+    again = Index.from_doc(doc3, root=d).to_doc()
+    check("design JSON 2: identical variants share a body", again["modules"]["leaf__W8"] == {"same": "leaf"}
+          and Index.from_doc(again, root=d).modules["leaf__W8"].decls is Index.from_doc(again, root=d).modules["leaf"].decls
+          or Index.from_doc(again, root=d).modules["leaf__W8"].decls.keys() == leaf.decls.keys())
     xml = os.path.join(d, "t.xml")
     with open(xml, "w") as fh:
         fh.write(SELFTEST_XML.replace("@SRC@", p))
