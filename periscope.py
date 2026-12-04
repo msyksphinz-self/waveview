@@ -67,6 +67,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 
@@ -194,6 +195,7 @@ class Hub:
         if rtl is not None:
             threading.Thread(target=self.build_index, daemon=True).start()
         self.clockinfo = None
+        remote.report("restoring the view", "the signals, cursor and zoom of last time")
         self._restore()
         self.rc_warnings = []
         if gtkw:
@@ -212,6 +214,7 @@ class Hub:
                 self.rc_warnings = self.load_wvrc(text, base_dir=base_dir, origin=origin)
                 for w in self.rc_warnings:
                     sys.stderr.write("periscope: %s\n" % w)
+        remote.report("finding the clock", "the edges of the clock-like signals")
         self._fix_state()
         self._save_timer = None
 
@@ -1713,11 +1716,26 @@ class Hub:
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 
 
+def progress_printer(job=None):
+    """What remote.report() calls while a dump opens: each new phase goes
+    to the terminal, and phase and detail into the job for the dialog."""
+    last, t0 = [None], time.time()
+
+    def progress(phase, detail):
+        if job is not None:
+            job["phase"], job["detail"] = phase, detail
+        if phase != last[0] and time.time() - t0 > 2:  # a quick open says nothing
+            last[0] = phase
+            sys.stderr.write("periscope: %s%s\n" % (phase, ": " + detail if detail else ""))
+    return progress
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     hub: Hub = None  # None until a dump is opened from the window
     token: str = None
     on_open = None  # called after another dump became the current one
     opening = threading.Lock()
+    open_job = None  # the open under way (or the last one): its phase, then its outcome
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # quiet
@@ -1782,6 +1800,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._list_dir(self._body())
             if method == "POST" and path == "/api/open":
                 return self._open_dump(self._body())
+            if path == "/api/open/status":
+                return self._open_status(query)
             if hub is None:
                 return self._send(409, {"error": "no dump is open yet"})
             if path == "/api/events":
@@ -1885,21 +1905,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None
 
+    @staticmethod
+    def _host_env(host, body):
+        """The Open dialog's server environment for this host (NAME=value
+        words: where Verdi is, the license...), kept for the life of this
+        process and set on every command run there."""
+        if "env" not in body:
+            return
+        text = (body.get("env") or "").strip()
+        remote.env_pairs(text, "server environment")  # a typo is reported now, before anything runs there
+        if text:
+            remote.HOST_ENV[host] = text
+        else:
+            remote.HOST_ENV.pop(host, None)
+
     def _list_dir(self, body):
         host, path, kind = body.get("host") or "", body.get("path") or "", body.get("kind") or "dumps"
         if kind not in opener.KINDS:
             raise wq.QueryError("no such listing kind: %r" % (kind,))
+        if host:
+            self._host_env(opener.remote_for(host).host, body)
         try:
             return self._send(200, opener.list_remote(host, path, kind) if host else opener.list_local(path, kind))
         except OSError as exc:
             raise wq.QueryError("cannot list %s: %s" % (path or "the folder", exc.strerror or exc))
 
     def _open_dump(self, body):
-        """Load the dump first: if that fails, the current view stays."""
+        """Load the dump first: if that fails, the current view stays. With
+        "async": true the request returns at once with a job id, and
+        /api/open/status?job=ID says what the open is doing (phase, detail,
+        seconds), then its outcome, as the dialog polls it."""
         host, path, rtl = body.get("host") or "", body["path"], (body.get("rtl") or "").strip()
         rc = rc_text = None
         if host:
             r = opener.remote_for(host)
+            self._host_env(r.host, body)
             if not path.startswith("/") or (rtl and not rtl.startswith("/")):
                 raise wq.QueryError("paths on the server must be absolute")
             base = "ssh://%s%s" % (r.host, ":%s" % r.port if r.port else "")
@@ -1928,6 +1968,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         scope = [s.strip() for s in (body.get("scope") or "").replace(",", " ").split() if s.strip()] or None
         if not Handler.opening.acquire(blocking=False):
             return self._send(409, {"error": "another dump is being opened"})
+        job = {"id": secrets.token_hex(4), "path": path, "started": time.time(), "phase": "starting", "detail": "",
+               "done": False, "code": None, "result": None}
+        Handler.open_job = job
+        if body.get("async"):
+            threading.Thread(target=self._open_now, args=(path, rtl, rc, rc_text, scope, job), daemon=True).start()
+            return self._send(202, {"job": job["id"]})
+        self._open_now(path, rtl, rc, rc_text, scope, job)
+        return self._send(job["code"], job["result"])
+
+    @staticmethod
+    def _open_now(path, rtl, rc, rc_text, scope, job):
+        """Open the dump with the opening lock held (taken by the caller) and
+        leave the outcome, an HTTP status and body, in the job."""
+        remote.PROGRESS = progress_printer(job)
         try:
             try:
                 new = Hub(path, rtl=[rtl] if rtl else None, rc=rc, rc_text=rc_text, scope=scope)
@@ -1935,17 +1989,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise wq.QueryError("cannot open %s: %s" % (path, exc))
             except wavesource.TooManySignals as exc:
                 # the dialog offers the scopes to pick from
-                return self._send(413, {"error": str(exc), "too_many": True, "signals": exc.signals,
-                                        "scopes": exc.scopes[:40]})
+                job["code"], job["result"] = 413, {"error": str(exc), "too_many": True, "signals": exc.signals,
+                                                   "scopes": exc.scopes[:40]}
+                return
             old, Handler.hub = Handler.hub, new
             threading.Thread(target=new.watch, daemon=True).start()
             if Handler.on_open:
                 Handler.on_open()
             if old is not None:
                 old.retire()
+            job["code"], job["result"] = 200, {"dump": new.dump_path}
+        except (wq.QueryError, remote.RemoteError) as exc:
+            job["code"], job["result"] = 400, {"error": str(exc)}
+        except (KeyError, ValueError, TypeError) as exc:
+            job["code"], job["result"] = 400, {"error": "bad request: %r" % exc}
+        except Exception as exc:  # noqa: BLE001 - the dialog must hear of it, whatever it was
+            traceback.print_exc()
+            job["code"], job["result"] = 500, {"error": "%s: %s" % (type(exc).__name__, exc)}
         finally:
+            remote.PROGRESS = None
+            job["done"] = True
             Handler.opening.release()
-        return self._send(200, {"dump": new.dump_path})
+
+    def _open_status(self, query):
+        job = Handler.open_job
+        if job is None or query.get("job", [job["id"]])[0] != job["id"]:
+            return self._send(404, {"error": "no such open"})
+        out = {"job": job["id"], "path": job["path"], "phase": job["phase"], "detail": job["detail"],
+               "elapsed": round(time.time() - job["started"], 1), "done": job["done"]}
+        if job["done"]:
+            out["code"], out["result"] = job["code"], job["result"]
+        return self._send(200, out)
 
     def do_GET(self):
         self._route("GET")
@@ -2045,8 +2119,12 @@ def cmd_serve(args):
         remote.Remote.batch = True  # ssh must not wait for a prompt nobody sees
     hub = None
     if args.dump:
-        hub = Hub(args.dump, gtkw=args.gtkw, rc=args.rc, rtl=args.rtl or (["."] if not args.no_rtl else None),
-                  scope=args.scope)
+        remote.PROGRESS = progress_printer()
+        try:
+            hub = Hub(args.dump, gtkw=args.gtkw, rc=args.rc, rtl=args.rtl or (["."] if not args.no_rtl else None),
+                      scope=args.scope)
+        finally:
+            remote.PROGRESS = None
     token = args.token or secrets.token_urlsafe(16)
     Handler.hub = hub
     Handler.token = token
@@ -3040,6 +3118,30 @@ def run_selftest():
     first = Handler.hub
     c.call("/api/open", {"path": vcd2})
     check("open: switching retires the old dump", first.retired and c.call("/api/session")["dump"] == vcd2)
+    # the dialog's way: the request returns at once, the status says what is going on, then the outcome
+    job = c.call("/api/open", {"path": path, "async": True})["job"]
+    st = c.call("/api/open/status?job=" + job)
+    for _ in range(200):
+        if st["done"]:
+            break
+        time.sleep(0.05)
+        st = c.call("/api/open/status?job=" + job)
+    check("open: async open ends with the dump loaded", st["done"] and st["code"] == 200 and st["result"]["dump"] == path
+          and c.call("/api/session")["dump"] == path and st["phase"] and "elapsed" in st)
+    try:
+        c.call("/api/open/status?job=nosuch")
+        check("open: unknown job is an error", False)
+    except Exception as exc:  # noqa: BLE001
+        check("open: unknown job is an error", "no such open" in str(exc))
+    try:
+        c.call("/api/ls", {"host": "build01", "path": "/", "env": "VERDI_HOME"})
+        check("open: a bad server env word is refused before ssh", False)
+    except Exception as exc:  # noqa: BLE001
+        check("open: a bad server env word is refused before ssh", "NAME=value" in str(exc) and "build01" not in remote.HOST_ENV)
+    remote.HOST_ENV["build01"] = "VERDI_HOME=/opt/verdi 'X=a b'"
+    check("open: the server env wraps the host's commands", remote.with_remote_env("cd /x && ls", "build01")
+          == "env VERDI_HOME=/opt/verdi X='a b' sh -c 'cd /x && ls'" and remote.with_remote_env("ls", "other") == "ls")
+    remote.HOST_ENV.clear()
     rcp = os.path.join(os.path.dirname(vcd2), "view.wvrc")
     with open(rcp, "w") as fh:
         fh.write("dump %s\ncursor A 70 \"here\"\n" % os.path.basename(path))

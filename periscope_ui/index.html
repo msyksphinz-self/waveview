@@ -99,6 +99,10 @@
     <input id="op-manual" spellcheck="false" placeholder="user@host or host:port" hidden>
     <button id="op-connect">Connect</button>
   </div>
+  <div class="op-row" id="op-env-row" hidden>
+    <label for="op-env">Server env</label>
+    <input id="op-env" spellcheck="false" placeholder="optional NAME=value words for commands on the server, e.g. VERDI_HOME=/tools/synopsys/verdi/Y-2026.03 SNPSLMD_LICENSE_FILE=27020@lic" title="Set for every command run on this server (its login environment is not used over ssh): where Verdi is, the license server… Remembered per host">
+  </div>
   <div class="op-row">
     <label for="op-path">Folder</label>
     <button id="op-up" title="Parent folder">↑</button>

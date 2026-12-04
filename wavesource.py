@@ -133,6 +133,10 @@ class LazyFst(wq.Wave):
             raise
 
     def _start(self, path, argv, tool, scope, plan, meta):
+        import remote
+
+        where = " on %s" % self.remote.host if getattr(self, "remote", None) else ""
+        remote.report("starting %s%s" % (tool, where), "opening the dump" + (" through its name index" if meta else ""))
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1 << 16, encoding="ascii", errors="replace")
         self.io = threading.Lock()
@@ -157,9 +161,13 @@ class LazyFst(wq.Wave):
         width_of = {}
         ended = False
         built = None
+        nvar = 0
         for line in self.proc.stdout:
             self.rx += len(line)
             listing.append(line)
+            nvar += 1
+            if nvar % 50000 == 0:
+                remote.report("listing the signals%s" % where, "{:,} so far".format(nvar))
             if len(listing) >= 10000:  # a long listing: estimate as it comes, not all held at once
                 self._count_wire(listing)
                 listing = []
@@ -208,6 +216,7 @@ class LazyFst(wq.Wave):
             # or a dump on another machine): say so, with the scopes to pick from
             raise TooManySignals(path, built)
         if built is not None:
+            remote.report("the name index is written", "{:,} signals in {:,} scopes".format(built["signals"], built["scope_count"]))
             plan.fetch()  # a no-op for a local plan; brings the file from the server for a remote one
             meta = plan.publish(built)
         elif plan is not None:

@@ -2705,9 +2705,12 @@ async function opList(host, path) {
   $('op-list').replaceChildren();
   opMsg(host ? `Connecting to ${host}…` : 'Reading…');
   try {
-    const d = await api('/api/ls', { host, path, kind: rtl ? 'rtl' : 'dumps' });
+    const req = { host, path, kind: rtl ? 'rtl' : 'dumps' };
+    if (host) req.env = $('op-env').value;
+    const d = await api('/api/ls', req);
     if (seq !== OP.seq) return;
     OP.host = host; OP.parent = d.parent;
+    if (host) opRemember('env:' + host, $('op-env').value);
     if (rtl) { OP.rtlDir = d.path; opRemember('rtldir:' + host, d.path); } else { OP.path = d.path; opRemember('path:' + host, d.path); }
     $('op-path').value = d.path === '*' ? '' : d.path;
     $('op-up').disabled = d.parent === null || d.parent === undefined;
@@ -2773,11 +2776,24 @@ async function opOpen() {
   OP.busy = true;
   OP.seq++;  // a listing still on its way must not replace this message
   $('op-open').disabled = true;
-  opMsg(`Opening ${OP.file.name}…` + (OP.host ? ' The first time on a server also builds its reader.' : '') + (OP.file.size > 100e6 ? ' A dump with millions of signals gets a name index the first time (a minute or two), seconds after.' : ''));
+  opMsg(`Opening ${OP.file.name}…`);
   try {
-    await api('/api/open', { host: OP.host, path: OP.file.path, rtl: $('op-rtl').value, scope: $('op-scope').value });
+    const req = { host: OP.host, path: OP.file.path, rtl: $('op-rtl').value, scope: $('op-scope').value, async: true };
+    if (OP.host) req.env = $('op-env').value;
+    const { job } = await api('/api/open', req);
+    // the server says what the open is doing (its reader, the listing, the name index...) until it is done
+    let st;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 700));
+      st = await api('/api/open/status?job=' + job);
+      if (st.done) break;
+      const s = Math.round(st.elapsed);
+      opMsg(`${st.phase}${st.detail ? ' — ' + st.detail : ''}  (${s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : s + ' s'})`);
+    }
+    if (st.code !== 200) { const e = new Error((st.result && st.result.error) || ('HTTP ' + st.code)); e.data = st.result || {}; throw e; }
     opRemember('rtl:' + OP.host, $('op-rtl').value);
     opRemember('scope:' + OP.host + ':' + OP.file.path, $('op-scope').value);
+    if (OP.host) opRemember('env:' + OP.host, $('op-env').value);
     location.reload();
   } catch (err) {
     OP.busy = false;
@@ -2797,12 +2813,19 @@ async function opOpen() {
   }
 }
 
+// the server environment is per host (Verdi and the license live elsewhere on each)
+function opEnvFor(host) {
+  $('op-env-row').hidden = !host;
+  if (host) $('op-env').value = opRemembered('env:' + host);
+}
+
 function opHostChanged() {
   const other = $('op-host').value === OTHER_HOST;
   $('op-manual').hidden = !other;
   const host = opChosenHost();
   opSetMode('dump');
   $('op-rtl').value = opRemembered('rtl:' + host);
+  opEnvFor(host);
   // a folder belongs to one machine: never carry it over to another
   if (other && !host) { $('op-path').value = ''; $('op-list').replaceChildren(); OP.file = null; $('op-open').disabled = true; opMsg('Enter a host, then Connect'); $('op-manual').focus(); return; }
   if (host) { $('op-list').replaceChildren(); $('op-path').value = opRemembered('path:' + host); OP.file = null; $('op-open').disabled = true; opMsg('Press Connect'); return; }
@@ -2839,7 +2862,7 @@ $('op-rtl-back').onclick = opRtlBack;
 $('op-cancel').onclick = () => { opSetMode('dump'); $('opendlg').close(); };
 $('op-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('op-go').click(); });
 $('op-manual').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('op-connect').click(); });
-$('op-manual').addEventListener('input', () => { OP.seq++; $('op-path').value = opRemembered('path:' + opChosenHost()); $('op-list').replaceChildren(); OP.file = null; $('op-open').disabled = true; opMsg('Press Connect'); });
+$('op-manual').addEventListener('input', () => { OP.seq++; $('op-path').value = opRemembered('path:' + opChosenHost()); opEnvFor(opChosenHost()); $('op-list').replaceChildren(); OP.file = null; $('op-open').disabled = true; opMsg('Press Connect'); });
 // with nothing loaded there is nothing behind the dialog to go back to
 $('opendlg').addEventListener('cancel', (e) => { if (!OP.hasDump) e.preventDefault(); });
 

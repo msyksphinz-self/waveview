@@ -119,7 +119,10 @@ periscope.py serve sim.fsdb --rc signal.rc --rtl core/filelist.f
   場合は、手元で `PERISCOPE_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"`
   を設定する。サーバで実行する全コマンドにその環境変数が付く
   (ssh はログインシェルを通さないので、サーバの `~/.bashrc` の export は効かない
-  ことがある)
+  ことがある)。Open ダイアログの **Server env** 欄にホストごとに
+  `VERDI_HOME=... SNPSLMD_LICENSE_FILE=...` と書いても同じで、ホストごとに記憶される
+- 開いている間、ダイアログには今なにをしているか (リーダのビルド、信号の列挙、
+  名前索引の作成と取得…) と経過時間が出る。端末にも同じ段階が表示される
 - FsdbReader ライブラリが無い (fsdb2vcd だけある) 環境では、従来どおり Verdi の
   `fsdb2vcd` で VCD に変換して読む (`$FSDB2VCD` → `PATH` → `$VERDI_HOME/bin`
   の順に探す。変換と解析は最初の 1 回だけで、以降はキャッシュを使う)。
@@ -429,7 +432,8 @@ npi_export.py work.lib++ -o design.json    # 手で書き出すとき
 
 - 必要なもの: Verdi (`VERDI_HOME`、または PATH の `verdi`) と Verdi のライセンス
   (`SNPSLMD_LICENSE_FILE`)。サーバのログイン環境に無ければ手元の
-  `PERISCOPE_REMOTE_ENV="VERDI_HOME=... SNPSLMD_LICENSE_FILE=..."` で渡す
+  `PERISCOPE_REMOTE_ENV="VERDI_HOME=... SNPSLMD_LICENSE_FILE=..."` か、
+  Open ダイアログの Server env 欄で渡す
 - KDB から取るのは、ソースの文字列解析では確実に分からないもの:
   エラボレーション後のインスタンスツリー (generate 展開済み、パラメータの組ごとに
   モジュールを分ける)、各モジュールと宣言・代入文・インスタンス化の実際のファイルと行

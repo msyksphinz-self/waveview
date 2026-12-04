@@ -197,6 +197,12 @@ export PERISCOPE_REMOTE_ENV="VERDI_HOME=/tools/synopsys/verdi/Y-2026.03-SP2"
 python3 periscope.py serve build01:/work/sim/w.fsdb --rtl build01:/work/proj/rtl/filelist.f --rtl-root /work/proj --window
 ```
 
+The Open dialog has the same thing per host: its **Server env** field takes
+`NAME=value` words (`VERDI_HOME=... SNPSLMD_LICENSE_FILE=...`) and remembers
+them for that host. While a dump opens, the dialog says what is going on
+(building the reader, listing the signals, writing and fetching the name
+index) and how long it has taken; the terminal prints the same phases.
+
 Set `PERISCOPE_SSH` to use another ssh command (e.g. `plink -batch`). A
 connection that hangs ends with an error instead of waiting for ever.
 

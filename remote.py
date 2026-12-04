@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import posixpath
+import time
 import re
 import shlex
 import subprocess
@@ -49,6 +50,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 class RemoteError(Exception):
     pass
+
+
+# -- progress of a long open, for the Open dialog and the terminal ----------
+PROGRESS = None  # callable(phase, detail) while a dump is being opened, else None
+
+
+def report(phase, detail=""):
+    """Say what the open is doing now ("building fsdbsrv on build01",
+    "listing signals", "fetching the name index"...)."""
+    if PROGRESS is not None:
+        try:
+            PROGRESS(phase, detail)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# -- what the server's commands run with, per host ---------------------------
+# The Open dialog can set NAME=value words for a host (Verdi, licenses), kept
+# for the life of this process; PERISCOPE_REMOTE_ENV applies to every host.
+HOST_ENV = {}
 
 
 # bytes the ssh commands of run() received and sent, over all hosts (the
@@ -95,7 +116,7 @@ class Remote:
 
     def argv(self, command, compress=False):
         base = shlex.split(os.environ.get("PERISCOPE_SSH", "ssh"), posix=os.name != "nt")
-        command = with_remote_env(command)
+        command = with_remote_env(command, self.host)
         opts = ["-T", "-o", "ServerAliveInterval=30"]
         if self.batch:
             opts += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
@@ -193,6 +214,8 @@ class Remote:
         src = self._source(tool)
         digest = hashlib.sha1(src).hexdigest()[:12]
         script = BUILD_SCRIPTS[tool] % {"digest": digest, "source": SOURCES[tool]}
+        report("checking the reader on %s" % self.host, "%s is built the first time on this server, with its C compiler and %s"
+               % (tool, "Verdi" if tool == "fsdbsrv" else "Verilator's FST library"))
         out = self.run("sh -c %s" % shlex.quote(script), data=src).decode(errors="replace").strip()
         if out.startswith("ok "):
             return out.split(" ", 1)[1].splitlines()[0]
@@ -247,7 +270,19 @@ class Remote:
         with open(local, "wb") as fh:
             proc = subprocess.Popen(self.argv("cat %s" % shlex.quote(path), compress=True), stdin=subprocess.DEVNULL,
                                     stdout=fh, stderr=subprocess.PIPE)
-            _, err = proc.communicate(timeout=timeout)
+            t0 = time.time()
+            while True:
+                try:
+                    _, err = proc.communicate(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.time() - t0 > timeout:
+                        proc.kill()
+                        raise
+                    try:
+                        report("fetching the name index from %s" % self.host, "%.0f MB so far" % (os.path.getsize(local) / 1e6))
+                    except OSError:
+                        pass
         if proc.returncode != 0:
             raise RemoteError("%s: fetching %s failed (%d): %s" % (self, path, proc.returncode,
                                                                    err.decode(errors="replace").strip()[-800:]))
@@ -273,26 +308,43 @@ class Remote:
             env = 'PERISCOPE_NPI_EXPORT="$HOME/.cache/periscope/npi_export.py" '
         args = " ".join(shlex.quote(s) for s in specs)
         cmd = "cd %s && %spython3 - %s -o /dev/stdout --quiet" % (shlex.quote(root), env, args)
-        raw = self.run(cmd, data=src, timeout=1800)
+        try:
+            raw = self.run(cmd, data=src, timeout=1800)
+        except RemoteError as exc:
+            if "is a Verdi KDB" in str(exc):
+                kdb = [s for s in specs if s.rstrip("/").endswith((".lib++", ".daidir"))]
+                raise RemoteError("%s on %s is a Verdi KDB, and the server does not know where Verdi is: put "
+                                  "VERDI_HOME=... (and the license, SNPSLMD_LICENSE_FILE=...) in the Open dialog's "
+                                  "Server env field for %s, or in PERISCOPE_REMOTE_ENV"
+                                  % (kdb[0] if kdb else specs[0], self.host, self.host)) from None
+            raise
         return json.loads(raw.decode(errors="replace"))
 
 
-def with_remote_env(command):
+def env_pairs(text, where="PERISCOPE_REMOTE_ENV"):
+    """NAME=value words of an environment setting, quoted for sh."""
+    pairs = []
+    for word in shlex.split(text or ""):
+        name, eq, value = word.partition("=")
+        if not eq or not re.match(r"^[A-Za-z_]\w*$", name):
+            raise RemoteError("%s: expected NAME=value, got %r" % (where, word))
+        pairs.append("%s=%s" % (name, shlex.quote(value)))
+    return pairs
+
+
+def with_remote_env(command, host=None):
     """The command line for the server with the variables of
-    PERISCOPE_REMOTE_ENV set, e.g. "VERDI_HOME=/tools/verdi/Y-2026.03" when
-    the server's login environment does not say where Verdi is (ssh runs
+    PERISCOPE_REMOTE_ENV and of the host's own setting (HOST_ENV, from the
+    Open dialog) set, e.g. "VERDI_HOME=/tools/verdi/Y-2026.03" when the
+    server's login environment does not say where Verdi is (ssh runs
     commands without a login shell, so ~/.bashrc exports may not be there).
     The command is a shell line (it may start with cd, or chain with &&), so
     it runs under sh with the variables, whatever the login shell there."""
-    text = os.environ.get("PERISCOPE_REMOTE_ENV", "").strip()
-    if not text:
+    pairs = env_pairs(os.environ.get("PERISCOPE_REMOTE_ENV", "").strip())
+    if host and HOST_ENV.get(host):
+        pairs += env_pairs(HOST_ENV[host], "server environment of %s" % host)
+    if not pairs:
         return command
-    pairs = []
-    for word in shlex.split(text):
-        name, eq, value = word.partition("=")
-        if not eq or not re.match(r"^[A-Za-z_]\w*$", name):
-            raise RemoteError("PERISCOPE_REMOTE_ENV: expected NAME=value, got %r" % word)
-        pairs.append("%s=%s" % (name, shlex.quote(value)))
     return "env %s sh -c %s" % (" ".join(pairs), shlex.quote(command))
 
 
