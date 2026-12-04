@@ -137,6 +137,8 @@ async function loadSignals() {
 const T = {
   cache: new Map(),   // key -> decoded tile, in LRU order
   inflight: new Set(),
+  pending: new Map(), // request id -> {L, want, ctrl}: the fetches under way, to drop those no longer useful
+  reqId: 0,
   bytes: 0,           // bytes received for tiles (compressed, as sent)
   reqs: 0,
   missing: 0,         // tile slots drawn from a stand-in or not at all
@@ -204,9 +206,27 @@ function requestData() {
   draw();
 }
 
+// A fetch whose rows were removed (or scrolled away), or whose zoom level or
+// time span is no longer the one on screen, is dropped: aborted here and
+// cancelled on the server, which otherwise would still read it from the dump,
+// one request after another, before anything that is actually wanted.
+function dropStaleFetches(L, k0, k1, rows) {
+  const names = new Set(rows.map((r) => r.name));
+  const gone = [];
+  for (const [id, p] of T.pending) {
+    const useful = p.L === L && Object.entries(p.want).some(([nm, ks]) => names.has(nm) && ks.some((k) => k >= k0 - 1 && k <= k1 + 1));
+    if (useful) continue;
+    p.ctrl.abort();
+    gone.push(id);
+  }
+  if (gone.length) fetch('/api/tiles/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ req: gone }) }).catch(() => {});
+}
+
 function ensureTiles() {
   if (!S.meta) return;
   const { L, k0, k1, kmax } = slots();
+  const rows = visibleRows();
+  dropStaleFetches(L, k0, k1, rows);
   const want = {};
   let n = 0;
   // the visible slots first, then one slot of margin each side for panning
@@ -214,7 +234,7 @@ function ensureTiles() {
   for (let k = k0; k <= k1; k++) ks.push(k);
   if (k0 > 0) ks.push(k0 - 1);
   if (k1 < kmax) ks.push(k1 + 1);
-  for (const r of visibleRows()) {
+  for (const r of rows) {
     for (const k of ks) {
       const key = tkey(r.name, L, k);
       if (T.inflight.has(key)) continue;
@@ -237,10 +257,13 @@ function ensureTiles() {
 
 async function fetchTiles(L, want) {
   const g = gen();
+  const id = ++T.reqId;
+  const ctrl = new AbortController();
+  T.pending.set(id, { L, want, ctrl });
   T.reqs++;
   renderNet();
   try {
-    const r = await fetch('/api/tiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ L, want }) });
+    const r = await fetch('/api/tiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ L, want, req: id }), signal: ctrl.signal });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.status);
     T.bytes += +(r.headers.get('Content-Length') || 0);
@@ -249,8 +272,9 @@ async function fetchTiles(L, want) {
         for (const [k, raw] of Object.entries(tiles)) cachePut(tkey(name, L, +k), decodeTile(raw, L, +k));
       }
     }
-  } catch (e) { toast(e.message); }
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
   finally {
+    T.pending.delete(id);
     for (const [name, ks] of Object.entries(want)) for (const k of ks) T.inflight.delete(g + '|' + name + '|' + L + '|' + k);
     renderNet();
     refreshTraffic();

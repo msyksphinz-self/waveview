@@ -186,6 +186,7 @@ class Hub:
             "last": None,  # {op, source, client, at}
         }
         self.tiles = collections.OrderedDict()
+        self.cancelled = set()  # tile request ids the browser gave up on
         self.rtl_specs = rtl
         self.rtl_root = os.environ.get("PERISCOPE_RTL_ROOT")  # remote: base of the shown file names
         self.src = None
@@ -570,9 +571,20 @@ class Hub:
             }
         return out
 
-    def tiles_for(self, level, want):
+    def cancel_tiles(self, reqs):
+        """The browser no longer wants these tile requests (rows removed,
+        zoomed or scrolled away): they are skipped when their turn comes."""
+        if len(self.cancelled) > 4096:  # ids of requests that had already finished
+            self.cancelled.clear()
+        self.cancelled.update(int(r) for r in reqs)
+
+    def tiles_for(self, level, want, req=None):
         """Requested tiles, from the cache or made in one source pass per
-        slot for all the signals that miss."""
+        slot for all the signals that miss. A request cancelled meanwhile
+        stops before its next pass over the source."""
+        if req is not None and req in self.cancelled:
+            self.cancelled.discard(req)
+            return {"L": level, "gen": self.gen, "tiles": {}, "cancelled": True}
         by_k = {}
         out = {}
         for name, ks in want.items():
@@ -589,6 +601,9 @@ class Hub:
                 else:
                     by_k.setdefault(int(k), []).append(sig)
         for k, sigs in by_k.items():
+            if req is not None and req in self.cancelled:
+                self.cancelled.discard(req)
+                break
             uniq = list({s.code: s for s in sigs}.values())
             made = self.make_tiles(uniq, level, k)
             for sig in sigs:
@@ -1884,9 +1899,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     with hub.lock:
                         return self._send(200, hub.wave_data(body["signals"], float(body["t0"]), float(body["t1"]),
                                                              body.get("px", 1000)))
+                if path == "/api/tiles/cancel":
+                    hub.cancel_tiles(body.get("req") or [])  # without the lock: the queue it shortens holds it
+                    return self._send(200, {"ok": True})
                 if path == "/api/tiles":
+                    req = int(body["req"]) if body.get("req") is not None else None
                     with hub.lock:
-                        return self._send(200, hub.tiles_for(int(body["L"]), body["want"]))
+                        return self._send(200, hub.tiles_for(int(body["L"]), body["want"], req))
                 if path == "/api/edges":
                     with hub.lock:
                         return self._send(200, hub.edges_in(float(body["t0"]), float(body["t1"])))
@@ -2765,6 +2784,12 @@ def run_selftest():
     check("coarse tile summarises with dense stretches", t["x"] == 0 and len(t["d"]) > 0
           and all(0 <= d[3] <= 1 for d in t["d"]) and TB == 1024)
     check("regular clock info", c.call("/api/meta")["clockinfo"] == {"first": 0, "period": 10, "count": 20, "regular": True})
+    # a request the browser gave up on (rows removed, zoomed away) is skipped when its turn comes
+    c.call("/api/tiles/cancel", {"req": [77]})
+    gone = c.call("/api/tiles", {"L": 0, "want": {"tb_wave.dut.req": [1]}, "req": 77})
+    kept = c.call("/api/tiles", {"L": 0, "want": {"tb_wave.dut.req": [1]}, "req": 78})
+    check("cancelled tile request is skipped, the next one is served", gone.get("cancelled") and gone["tiles"] == {}
+          and "1" in kept["tiles"]["tb_wave.dut.req"] and not Handler.hub.cancelled)
     c.cmd("note", text="hello")
     snap = c.call("/api/snapshot?table=1")
     check("snapshot", snap["note"]["text"] == "hello" and snap["cursor"]["cycle"] == 2 and snap["table"]["total"] > 0)
