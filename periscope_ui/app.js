@@ -10,6 +10,7 @@ const S = {
   meta: null,
   all: [],             // [[name, width]] every signal in the dump
   width: new Map(),    // name -> width
+  dims: new Map(),     // name -> declared packed dimensions from the source ("" once asked and unknown)
   state: null,         // last state from the server
   rows: [],            // [{name, radix, w}] shown rows; a divider / blank row is {name: '@div:N', div, label}
   view: [0, 1],
@@ -530,6 +531,7 @@ function splitName(n) {
 function renderRows() {
   const names = $('names');
   names.textContent = '';
+  ensureDims(S.rows.filter((r) => !r.div && r.w > 1).map((r) => r.name));
   if (!S.rows.length) {
     const e = document.createElement('div');
     e.className = 'empty';
@@ -552,8 +554,9 @@ function renderRows() {
     const sp1 = document.createElement('span'); sp1.className = 'sc'; sp1.textContent = '';
     const sp2 = document.createElement('span'); sp2.textContent = leaf;
     d.append(sp1, sp2);
-    if (r.w > 1) { const g = document.createElement('span'); g.className = 'rg'; g.textContent = `[${r.w - 1}:0]`; d.append(g); }
-    d.title = r.name + (r.w > 1 ? `[${r.w - 1}:0]` : '') + '  ·  ' + r.radix;
+    const rg = rangeOf(r.name, r.w);
+    if (rg) { const g = document.createElement('span'); g.className = 'rg'; g.textContent = rg; d.append(g); }
+    d.title = r.name + rg + (r.w > 1 ? '  (' + rangeTitle(r.name, r.w) + ')' : '') + '  ·  ' + r.radix;
     names.appendChild(d);
   });
   renderValues();
@@ -610,6 +613,8 @@ function watchIndex() {
     if (r.ready) {
       pill.hidden = true; srcWatch = null;
       if (st && !st.startsWith('not indexed')) toast('source index ready: ' + st);
+      S.dims.clear();  // the declared shapes can be asked now
+      renderRows(); renderSigList();
       return;
     }
     if (st.startsWith('indexing')) { pill.hidden = false; setPill('st-src', 'source: ' + st, 'busy'); srcWatch = setTimeout(tick, 1500); return; }
@@ -677,6 +682,29 @@ async function loadLevel(node) {
   for (const [name, w] of d.signals) S.width.set(name, w);
   node.more = d.more;
   node.loaded = true;
+}
+// The dump flattens a packed array to one range (logic [1:0][3:0] x shows
+// as x[7:0]); the source index knows the declared shape, asked once per name.
+async function ensureDims(names) {
+  const want = names.filter((n) => !S.dims.has(n));
+  if (!want.length) return;
+  for (const n of want) S.dims.set(n, '');
+  let got;
+  try { got = await api('/api/dims', { names: want }); } catch (e) { return; }
+  let any = false;
+  for (const n in got) { S.dims.set(n, got[n]); any = true; }
+  if (any) { renderRows(); renderSigList(); }
+}
+// the range shown next to a name: the declared shape when it has more than
+// one dimension, else the dump's flat range
+function rangeOf(name, w) {
+  const d = S.dims.get(name);
+  if (d && d.includes('][')) return d;
+  return w > 1 ? `[${w - 1}:0]` : '';
+}
+function rangeTitle(name, w) {
+  const d = S.dims.get(name);
+  return (d ? `declared ${d}` : '') + (w > 1 ? `${d ? ', ' : ''}${w} bits [${w - 1}:0] in the dump` : '');
 }
 async function ensureWidths(names) {
   const want = names.filter((n) => !S.width.has(n));
@@ -1185,6 +1213,7 @@ function renderSigListNow(f, prefix0, total) {
   const box = $('siglist');
   box.textContent = '';
   const LIMIT = 2000;
+  ensureDims(listed.slice(0, LIMIT).filter(([, w]) => w > 1).map(([n]) => n));
   const prefix = f ? (S.scope ? S.scope + '.' : '') : (S.scope ? S.scope + '.' : '');
   listed.slice(0, LIMIT).forEach(([n, w, kind], i) => {
     const d = document.createElement('div');
@@ -1196,10 +1225,10 @@ function renderSigListNow(f, prefix0, total) {
     const dir = (kind || '').split(' ')[0];
     if (dir === 'in' || dir === 'out' || dir === 'inout') k.classList.add(dir);
     k.textContent = kind || '';
-    const b = document.createElement('span'); b.className = 'w'; b.textContent = w > 1 ? `[${w - 1}:0]` : '';
+    const b = document.createElement('span'); b.className = 'w'; b.textContent = rangeOf(n, w);
     const right = document.createElement('span'); right.className = 'r'; right.append(k, b);
     d.append(a, right);
-    d.title = n + (kind ? '  (' + kind + ')' : '');
+    d.title = n + (kind ? '  (' + kind + ')' : '') + (w > 1 ? '  ' + rangeTitle(n, w) : '');
     d.onclick = (e) => {
       if (e.shiftKey && S.pickAnchor != null) {
         const [lo, hi] = [Math.min(S.pickAnchor, i), Math.max(S.pickAnchor, i)];

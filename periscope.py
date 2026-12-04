@@ -1477,6 +1477,25 @@ class Hub:
                 out.update(parent=parent, parent_module=pm.orig, instance=inst, inst_file=i.file, inst_line=i.line)
         return out
 
+    def dims(self, names):
+        """The packed dimensions dump signals are declared with, from the
+        source index when there is one: {name: "[1:0][3:0]"}."""
+        idx = self.src
+        out = {}
+        if idx is None:
+            return out
+        for full in names:
+            try:
+                _scope, mod, base = idx.split_signal(full)
+            except Exception:  # noqa: BLE001 - an odd name must not spoil the rest
+                continue
+            if mod is None:
+                continue
+            d = idx.dims_of(mod).get(base)
+            if d:
+                out[full] = d
+        return out
+
     def src_signal(self, full):
         """Where a dump signal comes from: scope, module, declaration and the
         drivers, following the hierarchy."""
@@ -1884,6 +1903,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._inbox(query)
             if method == "POST":
                 body = self._body()
+                if path == "/api/dims":
+                    # without the lock: a module's file may be read from the server for it
+                    return self._send(200, hub.dims(body.get("names", [])[:5000]))
                 if path == "/api/widths":
                     with hub.lock:
                         out = {}

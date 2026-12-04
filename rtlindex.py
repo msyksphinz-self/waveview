@@ -257,6 +257,7 @@ class Module:
         self.decls = {}  # name -> Loc
         self.drivers = {}  # name -> [Loc]
         self.loads = {}  # name -> [Loc]; None until read from the text (Index.loads_of)
+        self.dims = None  # name -> declared packed dimensions "[1:0][3:0]", read from the text (Index.dims_of)
         # the elaborated tree below one instance of this module: scope name
         # -> module key for an instance, -> a dict like this for a generate
         # scope. From a design database; empty for a parsed index
@@ -1032,6 +1033,29 @@ class Index:
                 walk(top, self.modules[key].kids)
         return out
 
+    def dims_of(self, mod):
+        """The packed dimensions each signal of a module is declared with
+        ("[1:0][3:0]"), from the declaration lines when first asked. A dump
+        flattens them to one range ([7:0]); the source still has the shape."""
+        if mod.dims is None:
+            mod.dims = {}
+            texts = {}
+            for name, loc in mod.decls.items():
+                if loc.file not in texts:
+                    try:
+                        texts[loc.file] = self.read_text(loc.file).split("\n")
+                    except (OSError, ValueError):
+                        texts[loc.file] = []
+                lines = texts[loc.file]
+                if not 1 <= loc.line <= len(lines) or not loc.col:
+                    continue
+                # the [..] groups of the declaration before the name, on its line
+                before = lines[loc.line - 1][:loc.col].rsplit(";", 1)[-1]
+                groups = re.findall(r"\[[^\[\]]*\]", before)
+                if groups:
+                    mod.dims[name] = "".join(re.sub(r"\s+", "", g) for g in groups)
+        return mod.dims
+
     def loads_of(self, mod):
         """Where a module reads its signals. A design database export leaves
         them out (they are most of its size): they are found in the module's
@@ -1331,7 +1355,7 @@ class Index:
                 continue
             m = Module(name, b.file, b.line)  # its own name; everything else is the base module's
             for attr in ("orig", "end_line", "kind", "modports", "port_iface", "ports", "port_dir", "params",
-                         "decls", "drivers", "loads", "gen_labels", "instances", "kids", "port_type"):
+                         "decls", "drivers", "loads", "dims", "gen_labels", "instances", "kids", "port_type"):
                 setattr(m, attr, getattr(b, attr))
             idx.modules[name] = m
         idx.tops = dict(doc.get("tops", {}))
@@ -1848,6 +1872,8 @@ def run_selftest():
         m.pop("loads", None)
     lazy = Index.from_doc(doc, root=d)
     leaf = lazy.modules["leaf"]
+    check("declared dimensions from the text", lazy.dims_of(leaf).get("i_d") == "[W-1:0]"
+          and lazy.dims_of(lazy.modules["top"]).get("din") == "[7:0]" and "clk" not in lazy.dims_of(lazy.modules["top"]))
     check("design JSON 2: loads read from the text on demand", leaf.loads is None
           and [(l.line, l.kind) for l in lazy.loads_of(leaf).get("r_q", [])] == [(11, "read")]
           and [l.line for l in leaf.loads.get("i_d", [])] == [9]
