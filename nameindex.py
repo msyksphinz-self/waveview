@@ -398,18 +398,32 @@ class NameIndex:
                     break
                 hits.append(sig)
             return self.count
-        piece = max(re.split(r"[*?.]", pattern), key=len)
+        # a pattern that starts with a scope ("tb.u_core.*valid*") is searched
+        # in that scope alone, by a piece of what follows it: the leading
+        # scope name would be found once, at its own line, and walking the
+        # whole dump from there is what a huge one cannot afford
+        m = self.m
+        at, end = len(MAGIC), len(m)
+        head = re.split(r"[*?]", pattern, 1)[0]
+        rest = pattern
+        if "." in head:
+            scope = head.rsplit(".", 1)[0]
+            ls = self._scope_line(scope)
+            if ls is None:
+                return 0
+            if ls > len(MAGIC):
+                at, end = ls, self._scope_end(ls)
+            rest = pattern[len(scope) + 1:]
+        piece = max(re.split(r"[*?.]", rest), key=len)
         if not piece:
-            for v in self._walk(len(MAGIC), whole=True):
+            for v in self._walk(at, whole=at == len(MAGIC)):
                 take(*v)
             return None
         # the piece is inside one scope name or one variable name: a scope
         # brings all it holds, a variable itself
-        m = self.m
         needle = piece.encode("latin-1", "replace")
-        at = len(MAGIC)
         while True:
-            p = m.find(needle, at)
+            p = m.find(needle, at, end)
             if p < 0:
                 break
             ls = m.rfind(b"\n", 0, p) + 1
@@ -766,7 +780,8 @@ def selftest(tmp):
         if idx.children("tb.nosuch") is not None:
             failures.append("checkpoint %d: children of a scope that is not there" % checkpoint)
         for pat in ("*", "*1*", "*0]*", "*clk*", "tb.*", "*.u_core.*", "*rob.valid", "*gen[[]0]*", "*gen[0].c?k", "*u_?.q", "other*data",
-                    "*.x", "t?.clk", "*nosuch*", "*.*.*.*.q"):
+                    "*.x", "t?.clk", "*nosuch*", "*.*.*.*.q", "tb.u_core.*", "tb.u_core.*valid*", "tb.u_core.rob.*",
+                    "tb.u_core.*.q", "tb.u_core.gen[0].*", "tb.nosuch.*", "tb.u_core.r*", "tb.u_core.?ob.valid"):
             want = [f for f in flat if w2i._matches(f[0], pat)]
             hits, total = idx.glob(pat)
             got = []

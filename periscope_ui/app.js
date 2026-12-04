@@ -35,11 +35,73 @@ const S = {
 // ---------------------------------------------------------------------------
 
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const r = await fetch(path, opt);
-  const j = await r.json();
-  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.data = j; throw e; }
-  return j;
+  const act = actStart(actLabel(path, body));
+  try {
+    const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const r = await fetch(path, opt);
+    const j = await r.json();
+    if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.data = j; throw e; }
+    return j;
+  } finally { actEnd(act); }
+}
+
+// -- what the viewer is waiting for, in the status bar ----------------------
+// Every request that may take a while (a huge dump over ssh) is named here;
+// the oldest one still unanswered shows with its seconds, so that a quiet
+// moment can be told from a stuck one.
+const ACT = { items: new Map(), seq: 0, timer: null };
+function actLabel(path, body) {
+  const [p, qs] = path.split('?');
+  const q = new URLSearchParams(qs || '');
+  const scope = q.get('scope') || q.get('path') || '';
+  switch (p) {
+    case '/api/signals': return 'downloading the signal list';
+    case '/api/scope': return `listing the scopes and signals of ${scope || 'the top'}`;
+    case '/api/tree': return `loading the hierarchy below ${scope || 'the top'}`;
+    case '/api/widths': return `signal widths (${((body && body.names) || []).length})`;
+    case '/api/names': return `searching names for ${q.get('pattern') || ''}`;
+    case '/api/src/where': return `finding the source of ${scope}`;
+    case '/api/src/view': return `reading the source of ${q.get('file') || scope}`;
+    case '/api/src/trace': return `tracing ${q.get('name') || ''} in ${scope}`;
+    case '/api/diagram': return `building the diagram of ${scope || 'the top'}`;
+    case '/api/meta': return 'reading the dump summary';
+    case '/api/values': return 'values at the cursor';
+    case '/api/edges': return 'clock edges in view';
+    case '/api/next_edge': return `next edge of ${(body && body.signal) || ''}`;
+    case '/api/cmd': return `applying ${(body && body.op) || 'a command'}`;
+    default: return null;  // polls and the Open dialog have their own messages
+  }
+}
+function actStart(label) {
+  if (!label) return 0;
+  const id = ++ACT.seq;
+  ACT.items.set(id, { label, t0: Date.now() });
+  if (!ACT.timer) ACT.timer = setInterval(renderAct, 250);
+  return id;
+}
+function actEnd(id) { if (id) ACT.items.delete(id); renderAct(); }
+function fmtSecs(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + ' s' : s < 60 ? Math.round(s) + ' s' : Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s'; }
+function renderAct() {
+  const el = $('st-act');
+  const now = Date.now();
+  const waits = [...ACT.items.values()].filter((a) => now - a.t0 > 250);  // a quick answer does not flash
+  const tiles = T.inflight.size;
+  const tilesWait = tiles && [...T.pending.values()].some((p) => now - p.t0 > 250);
+  if (!waits.length && !tilesWait) {
+    el.hidden = true;
+    if (!ACT.items.size && !tiles && ACT.timer) { clearInterval(ACT.timer); ACT.timer = null; }
+    return;
+  }
+  let text;
+  if (waits.length) {
+    const a = waits[0];
+    text = `${a.label} (${fmtSecs(now - a.t0)})` + (waits.length > 1 ? ` · +${waits.length - 1} more` : '') + (tiles ? ` · ${tiles} tiles` : '');
+  } else {
+    const t0 = Math.min(...[...T.pending.values()].map((p) => p.t0));
+    text = `fetching waveform data for the rows on screen (${tiles} tiles left, ${fmtSecs(now - t0)})`;
+  }
+  el.hidden = false;
+  el.textContent = '⟳ ' + text;
 }
 
 function cmd(op, args) {
@@ -259,9 +321,10 @@ async function fetchTiles(L, want) {
   const g = gen();
   const id = ++T.reqId;
   const ctrl = new AbortController();
-  T.pending.set(id, { L, want, ctrl });
+  T.pending.set(id, { L, want, ctrl, t0: Date.now() });
   T.reqs++;
   renderNet();
+  if (!ACT.timer) ACT.timer = setInterval(renderAct, 250);
   try {
     const r = await fetch('/api/tiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ L, want, req: id }), signal: ctrl.signal });
     const j = await r.json();
@@ -1091,7 +1154,7 @@ function renderSigList() {
   else if (S.lazy) {
     // the names live on the server: ask it, and render when the answer comes
     const prefix = S.scope ? S.scope + '.' : '';
-    const pat = /[*?]/.test(f) ? f : '*' + f + '*';
+    const pat = filterGlob(f);
     const seq = (S.filterSeq = (S.filterSeq || 0) + 1);
     api('/api/names?pattern=' + encodeURIComponent(prefix + pat) + '&limit=500').then((r) => {
       if (seq !== S.filterSeq) return;
@@ -1102,11 +1165,20 @@ function renderSigList() {
     return;
   } else {
     const prefix = S.scope ? S.scope + '.' : '';
-    const re = /[*?]/.test(f) ? globRe(f) : null;
+    const re = /[*?]/.test(f) ? globRe(filterGlob(f)) : null;
     const lf = f.toLowerCase();
     listed = S.all.filter(([n]) => n.startsWith(prefix) && (re ? re.test(n.slice(prefix.length)) || re.test(n.split('.').pop()) : n.toLowerCase().includes(lf)));
   }
   renderSigListNow(f, S.scope ? S.scope + '.' : '', listed.length);
+}
+
+// The filter finds its text anywhere in a name: "hnf" and "*hnf" alike list
+// hnf_mmr_awvalid. * and ? are wildcards inside; nothing anchors.
+function filterGlob(f) {
+  let pat = f;
+  if (!pat.startsWith('*')) pat = '*' + pat;
+  if (!pat.endsWith('*')) pat += '*';
+  return pat;
 }
 
 function renderSigListNow(f, prefix0, total) {
@@ -2062,7 +2134,13 @@ $('find').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); search(e.shiftKey ? 'prev' : 'next'); }
 });
 $('find').addEventListener('input', () => $('find').classList.remove('nohit'));
-$('filter').addEventListener('input', () => { S.pick.clear(); renderSigList(); });
+let filterTimer = null;
+$('filter').addEventListener('input', () => {
+  S.pick.clear();
+  clearTimeout(filterTimer);
+  // a huge dump's names are searched on the server: once typing pauses, not per keystroke
+  if (S.lazy) filterTimer = setTimeout(renderSigList, 300); else renderSigList();
+});
 $('filter').addEventListener('keydown', (e) => { if (e.key === 'Enter') addRows(listed.slice(0, 200).map((x) => x[0])); });
 
 $('b-fit').onclick = fit;

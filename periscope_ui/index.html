@@ -38,7 +38,7 @@
   <div id="sst">
     <div class="hdr">Hierarchy</div>
     <div id="tree"></div>
-    <div class="hdr row"><span>Signals</span><input id="filter" spellcheck="false" placeholder="filter, e.g. *valid*"></div>
+    <div class="hdr row"><span>Signals</span><input id="filter" spellcheck="false" placeholder="filter: text anywhere in the name, * and ? wild" title="Lists the signals whose name holds the text, in this scope and below. * stands for anything, ? for one character; Enter adds the first 200"></div>
     <div id="siglist"></div>
     <div id="sst-btns"><button id="b-append" title="Append the chosen signals (double-click also works)">Append</button><button id="b-insert" title="Insert after the selected wave row">Insert</button><button id="b-replace" title="Replace the selected wave rows">Replace</button></div>
   </div>
@@ -73,6 +73,7 @@
   <span id="st-conn" class="pill">connecting…</span>
   <span id="st-agent" class="pill"></span>
   <span id="st-src" class="pill" hidden title="The source index: RTL for the source pane and the diagram"></span>
+  <span id="st-act" class="pill busy" hidden title="What the viewer is waiting for from the server right now (shown once it has taken a moment). Nothing here: idle"></span>
   <span id="st-last"></span>
   <span class="grow"></span>
   <span id="st-net" title="Wave data received so far. Tiles are fetched only for what is on screen"></span>
