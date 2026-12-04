@@ -64,6 +64,12 @@ input:focus, textarea:focus { border-color: var(--accent); }
 .sig { padding: 1px 8px; white-space: nowrap; cursor: default; user-select: none; display: flex; justify-content: space-between; gap: 8px; }
 .sig.on { background: var(--sel); }
 .sig .w { color: var(--dim); }
+/* the unfold toggle of a bus: its elements (or bits) as entries / rows below it */
+.xp { display: inline-block; width: 12px; flex: 0 0 12px; margin-right: 2px; color: var(--dim); text-align: center; cursor: pointer; }
+.xp:hover { color: var(--accent); }
+.sig > .xp + span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.sig.slice { font-style: italic; }
+#names .r.slice { padding-left: 22px; font-style: italic; }
 .sig .r { display: flex; gap: 8px; align-items: baseline; }
 .sig .k { color: var(--dim); font-size: 11px; }
 .sig .k.in { color: #2f8f4e; }

@@ -257,12 +257,22 @@ class Reader:
         if radix not in RADIXES:
             raise RcError("radix must be one of %s" % " ".join(RADIXES))
         for pat in args:
-            for s in self.wave.select([pat]):
-                old = next((x for x in self.st["signals"] if x["name"] == s.name), None)
+            names = [s.name for s in self.wave.select([pat])] if not self._slice(pat) else [pat]
+            for name in names:
+                old = next((x for x in self.st["signals"] if x["name"] == name), None)
                 if old:
                     old["radix"] = radix
                 else:
-                    self.st["signals"].append({"name": s.name, "radix": radix})
+                    self.st["signals"].append({"name": name, "radix": radix})
+
+    def _slice(self, name):
+        """A slice row, base[hi:lo] of a dump signal (bits of a packed
+        array), which is not a dump name of its own."""
+        m = re.match(r"^(.+)\[(\d+):(\d+)\]$", name)
+        if not m or name in self.wave.by_name:
+            return False
+        base = self.wave.by_name.get(m.group(1))
+        return base is not None and 0 <= int(m.group(3)) <= int(m.group(2)) < base.width
 
     cmd_add = cmd_signal
 

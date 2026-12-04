@@ -141,6 +141,28 @@ def member_matches(tail, path):
     return bool(_member_re(path).match(tail))
 
 
+SLICE_RE = re.compile(r"^(.+)\[(\d+):(\d+)\]$")
+
+
+class Slice:
+    """A row that shows bits [hi:lo] of a dump signal: an element of a
+    packed array (logic [1:0][3:0] x -> x[7:4] is x[1]), or one bit. Named
+    base[hi:lo] in the signal list, so that every row keeps a name of its
+    own; its data is cut from the base signal's."""
+    __slots__ = ("name", "base", "hi", "lo", "width", "code", "kind")
+
+    def __init__(self, name, base, hi, lo):
+        self.name, self.base, self.hi, self.lo = name, base, hi, lo
+        self.width = hi - lo + 1
+        self.code = (base.code, hi, lo)
+        self.kind = base.kind
+
+    def cut(self, bits):
+        """The slice of a normalised value (base.width characters, MSB first)."""
+        w = self.base.width
+        return bits[w - 1 - self.hi: w - self.lo]
+
+
 class Hub:
     """The loaded dump, the shared view state, and the push channel."""
 
@@ -186,6 +208,7 @@ class Hub:
             "last": None,  # {op, source, client, at}
         }
         self.tiles = collections.OrderedDict()
+        self.slices = {}  # row name base[hi:lo] -> Slice, see row_sig
         self.cancelled = set()  # tile request ids the browser gave up on
         self.rtl_specs = rtl
         self.rtl_root = os.environ.get("PERISCOPE_RTL_ROOT")  # remote: base of the shown file names
@@ -381,11 +404,12 @@ class Hub:
                     groups += 1
                     lines.append('addGroup "%s"' % (s.get("label") or "G%d" % groups).replace('"', "'"))
                 continue
-            sig = self.wave.by_name[s["name"]]
-            comps = s["name"].split(".")
+            sig = self.row_sig(s["name"])
+            comps = (sig.base.name if isinstance(sig, Slice) else s["name"]).split(".")
             if comps[0] == "TOP" and len(comps) > 2:  # Verilator's wrapper scope
                 comps = comps[1:]
-            path = "/" + "/".join(comps) + ("[%d:0]" % (sig.width - 1) if sig.width > 1 else "")
+            path = "/" + "/".join(comps) + ("[%d:%d]" % (sig.hi, sig.lo) if isinstance(sig, Slice)
+                                            else "[%d:0]" % (sig.width - 1) if sig.width > 1 else "")
             f = flags.get(s["radix"], "-HEX") + " " if sig.width > 1 else ""
             lines.append("addSignal -h 15 %s%s" % (f, path))
         lines += ['addGroup "G%d"' % (groups + 1), "", "; getSignalForm Scope Hierarchy Status", "; active file of getSignalForm"]
@@ -419,11 +443,37 @@ class Hub:
     def export_wvrc(self):
         return waverc.write(self.state, self.wave, self.timeline(), self.dump_path)
 
+    def row_sig(self, name):
+        """The signal a row name stands for: a dump signal, or a Slice for
+        base[hi:lo] (when the dump has no signal of that very name)."""
+        s = self.wave.by_name.get(name)
+        if s is not None:
+            return s
+        cached = self.slices.get(name)
+        if cached is not None and cached.base is self.wave.by_name.get(cached.base.name):
+            return cached
+        m = SLICE_RE.match(name)
+        if not m:
+            return None
+        base = self.wave.by_name.get(m.group(1))
+        hi, lo = int(m.group(2)), int(m.group(3))
+        if base is None or not 0 <= lo <= hi < base.width:
+            return None
+        self.slices[name] = sl = Slice(name, base, hi, lo)
+        return sl
+
+    def row_value(self, sig, t):
+        """A row's normalised value at t (cut from the base for a slice)."""
+        if isinstance(sig, Slice):
+            return sig.cut(self.wave.value(sig.base, t))
+        return self.wave.value(sig, t)
+
     def _fix_state(self):
         """Drop what the (possibly rebuilt) dump no longer has."""
         w = self.wave
         st = self.state
-        st["signals"] = [s for s in st["signals"] if s.get("name") in w.by_name or waverc.is_div(s)]
+        self.slices = {}
+        st["signals"] = [s for s in st["signals"] if self.row_sig(s.get("name", "")) is not None or waverc.is_div(s)]
         if st["clock"] not in w.by_name:
             st["clock"] = None
         if st["clock"] is None:
@@ -532,10 +582,27 @@ class Hub:
         (that is what keeps zoomed out tiles small). A tile without dense
         stretches is exact: no finer level has more to show."""
         ts = k * (TILE_BUCKETS << level)
-        summ = self.wave.buckets(sigs, ts, level, TILE_BUCKETS)
+        # a slice row is cut from its base signal's summary: a change of the
+        # base that left the slice as it was is no change of the slice
+        plain = [s for s in sigs if not isinstance(s, Slice)]
+        bases = {s.base.code: s.base for s in sigs if isinstance(s, Slice)}
+        summ = self.wave.buckets(plain + [b for c, b in bases.items() if c not in {p.code for p in plain}],
+                                 ts, level, TILE_BUCKETS)
         out = {}
         for sig in sigs:
-            v0, bks = summ[sig.code]
+            if isinstance(sig, Slice):
+                v0, bks = summ[sig.base.code]
+                v0, prev, cut = sig.cut(v0), None, []
+                prev = v0
+                for b, first, last_t, cnt, ones, last_v in bks:
+                    v = sig.cut(last_v)
+                    if cnt == 1 and v == prev:
+                        continue
+                    cut.append((b, first, last_t, cnt, cnt // 2 if sig.width == 1 else ones, v))
+                    prev = v
+                bks = cut
+            else:
+                v0, bks = summ[sig.code]
             out_t, out_v, dense = [], [], []
             last_db = last_q = None
             for b, first, last_t, cnt, ones, last_v in bks:
@@ -588,7 +655,7 @@ class Hub:
         by_k = {}
         out = {}
         for name, ks in want.items():
-            sig = self.wave.by_name.get(name)
+            sig = self.row_sig(name)
             if sig is None:
                 continue
             out[name] = {}
@@ -651,7 +718,13 @@ class Hub:
     def _names(self, pats):
         if isinstance(pats, str):
             pats = [pats]
-        return [s.name for s in self.wave.select(pats)]
+        out = []
+        for p in pats:
+            if p not in self.wave.by_name and self.row_sig(p) is not None:
+                out.append(p)  # a slice row, base[hi:lo]: taken as it is
+            else:
+                out.extend(s.name for s in self.wave.select([p]))
+        return out
 
     def op_add(self, a):
         have = {s["name"] for s in self.state["signals"]}
@@ -670,7 +743,7 @@ class Hub:
         pats = a.get("signals", [])
         drop = set()
         for p in pats if isinstance(pats, list) else [pats]:
-            if p in self.wave.by_name or p.startswith(waverc.DIV_PREFIX):
+            if p.startswith(waverc.DIV_PREFIX) or self.row_sig(p) is not None:
                 drop.add(p)
             else:
                 drop.update(self._names([p]))
@@ -743,13 +816,13 @@ class Hub:
     def op_radix(self, a):
         names = set()
         for p in a.get("signals") or self.state["selected"]:
-            names.update([p] if p in self.wave.by_name else self._names([p]))
+            names.update([p] if self.row_sig(p) is not None else self._names([p]))
         for s in self.state["signals"]:
             if s["name"] in names and not waverc.is_div(s):
                 s["radix"] = a.get("radix", "hex")
 
     def op_select(self, a):
-        self.state["selected"] = [n for n in a.get("signals", []) if n in self.wave.by_name]
+        self.state["selected"] = [n for n in a.get("signals", []) if self.row_sig(n) is not None]
 
     def op_cursor(self, a):
         self.state["cursor"] = self.to_time(a)
@@ -1602,15 +1675,27 @@ class Hub:
     def values_at(self, names, t):
         w = self.wave
         tl = self.timeline()
+        sigs = [s for s in (self.row_sig(n) for n in names) if s is not None]
+        slices = [s for s in sigs if isinstance(s, Slice)]
+        read = {s.name: s for s in sigs if not isinstance(s, Slice)}
+        for s in slices:
+            read.setdefault(s.base.name, s.base)
+        values = w.values_at(list(read.values()), t)
+        for s in slices:
+            values[s.name] = s.cut(values[s.base.name])
         return {
             "time": t,
             "cycle": tl.cycle_of(t) if tl.edges else None,
-            "values": w.values_at([w.by_name[n] for n in names if n in w.by_name], t),
+            "values": values,
         }
 
     def next_edge(self, name, t, direction):
-        """Time of the next / previous real value change of a signal."""
-        return self.wave.next_change(self.wave.resolve(name), t, direction)
+        """Time of the next / previous real value change of a signal (of
+        the whole signal, for a slice row)."""
+        sig = self.row_sig(name)
+        if isinstance(sig, Slice):
+            sig = sig.base
+        return self.wave.next_change(sig if sig is not None else self.wave.resolve(name), t, direction)
 
     def snapshot(self, table=False, radix="hex", max_rows=60):
         st = self.state
@@ -1646,18 +1731,19 @@ class Hub:
             if waverc.is_div(s):
                 snap["signals"].append({"name": s["name"], "div": s.get("div", "line"), "label": s.get("label", "")})
                 continue
-            sig = w.by_name[s["name"]]
+            sig = self.row_sig(s["name"])
             row = {"name": s["name"], "width": sig.width, "radix": s["radix"]}
             for key in ("cursor", "marker"):
                 t = st[key]
-                row[key] = None if t is None else wq.json_value(w.value(sig, t), sig.width)
+                row[key] = None if t is None else wq.json_value(self.row_value(sig, t), sig.width)
             snap["signals"].append(row)
         if table and tl.edges and names:
             cycles = tl.cycle_range(v0, v1)
             rows = []
+            sigs = [self.row_sig(n) for n in names]
             for c in list(cycles)[:max_rows]:
                 t = tl.edges[c]
-                rows.append([c, t] + [wq.fmt(w.value(w.by_name[n], t), w.by_name[n].width, radix) for n in names])
+                rows.append([c, t] + [wq.fmt(self.row_value(sg, t), sg.width, radix) for sg in sigs])
             snap["table"] = {"rows": rows, "total": len(cycles)}
         return snap
 
@@ -1734,12 +1820,12 @@ class Hub:
                     current = "200"
                 lines.append("-" + ("" if s.get("div") == "blank" else s.get("label", "")))
                 continue
-            sig = self.wave.by_name[s["name"]]
+            sig = self.row_sig(s["name"])
             f = flags.get(s["radix"], "22") if sig.width > 1 else "28"
             if f != current:
                 lines.append("@" + f)
                 current = f
-            lines.append(s["name"] + ("[%d:0]" % (sig.width - 1) if sig.width > 1 else ""))
+            lines.append(s["name"] if isinstance(sig, Slice) else s["name"] + ("[%d:0]" % (sig.width - 1) if sig.width > 1 else ""))
         return "\n".join(lines) + "\n"
 
 
@@ -1910,7 +1996,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     with hub.lock:
                         out = {}
                         for n in body.get("names", [])[:5000]:
-                            s = hub.wave.by_name.get(n)
+                            s = hub.row_sig(n)
                             if s is not None:
                                 out[n] = [s.width, s.kind]
                         return self._send(200, out)
@@ -2780,6 +2866,23 @@ def run_selftest():
     check("goto cycle", c.cmd("goto", cycle=5)["result"]["cursor"] == 50)
     r = c.call("/api/values", {"signals": ["tb_wave.dut.data"], "t": 50})
     check("value at cursor", int(r["values"]["tb_wave.dut.data"], 2) == 0xBEEF and r["cycle"] == 5)
+    # slice rows: bits of a signal as rows of their own, named base[hi:lo]
+    check("slice rows are added by name, after a row", c.cmd("add", signals=["tb_wave.dut.data[15:12]", "tb_wave.dut.data[3:0]"],
+                                                            index=2)["result"]["added"] == ["tb_wave.dut.data[15:12]", "tb_wave.dut.data[3:0]"]
+          and [s["name"] for s in Handler.hub.state["signals"]][1:4] == ["tb_wave.dut.data", "tb_wave.dut.data[15:12]", "tb_wave.dut.data[3:0]"])
+    r = c.call("/api/values", {"signals": ["tb_wave.dut.data[15:12]", "tb_wave.dut.data[3:0]", "tb_wave.dut.data[0:0]"], "t": 50})
+    check("slice values are cut from the signal", r["values"]["tb_wave.dut.data[15:12]"] == "1011"
+          and r["values"]["tb_wave.dut.data[3:0]"] == "1111" and r["values"]["tb_wave.dut.data[0:0]"] == "1")
+    wd = c.call("/api/widths", {"names": ["tb_wave.dut.data[15:12]", "tb_wave.dut.data[9:9]", "tb_wave.dut.data[16:0]", "tb_wave.dut.data[3:4]"]})
+    check("slice widths; a range outside the signal is no row", wd["tb_wave.dut.data[15:12]"][0] == 4
+          and wd["tb_wave.dut.data[9:9]"][0] == 1 and "tb_wave.dut.data[16:0]" not in wd and "tb_wave.dut.data[3:4]" not in wd)
+    t = c.call("/api/tiles", {"L": 0, "want": {"tb_wave.dut.data[15:12]": [0], "tb_wave.dut.data": [0]}})["tiles"]
+    check("slice tiles hold the cut values", "b" in t["tb_wave.dut.data[15:12]"]["0"]["v"]
+          and len(t["tb_wave.dut.data[15:12]"]["0"]["t"]) <= len(t["tb_wave.dut.data"]["0"]["t"]))
+    check("slice rows go through rc and are removed by name",
+          "signal  tb_wave.dut.data[3:0]" in waverc.write(Handler.hub.state, Handler.hub.wave, Handler.hub.timeline())
+          and c.cmd("remove", signals=["tb_wave.dut.data[15:12]", "tb_wave.dut.data[3:0]"])["result"]["removed"] == 2
+          and [s["name"] for s in Handler.hub.state["signals"]] == ["tb_wave.dut.req", "tb_wave.dut.data", "tb_wave.dut.state"])
     check("find next", c.cmd("find", expr="rose(req)")["result"].get("cycle") == 7)
     check("find prev", c.cmd("find", expr="rose(req)", dir="prev")["result"].get("cycle") == 2)
     check("next edge skips nothing", c.call("/api/next_edge", {"signal": "req", "t": 20, "dir": "next"})["time"] == 30)

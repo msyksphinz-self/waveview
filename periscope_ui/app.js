@@ -24,6 +24,7 @@ const S = {
   client: Math.random().toString(36).slice(2),
   scope: null,         // tree scope shown in the signal list
   pick: new Set(),     // chosen entries in the signal list
+  listOpen: new Set(), // entries of the signal list unfolded into their elements / bits
   drag: null,
   colors: null,
   hits: [],            // clickable debug marks drawn last frame: {kind, index, x0, y0, x1, y1}
@@ -145,6 +146,11 @@ function applyState(st) {
   S.state = st;
   if (!own || firstState) {
     S.rows = st.signals.map((s) => (s.div ? { name: s.name, div: s.div, label: s.label || '' } : { name: s.name, radix: s.radix, w: S.width.get(s.name) || 1 }));
+    // a row whose width is not known here yet (a slice row base[hi:lo], a name from a search)
+    const unknown = S.rows.filter((r) => !r.div && !S.width.has(r.name)).map((r) => r.name);
+    if (unknown.length && S.meta) {
+      ensureWidths(unknown).then(() => { for (const r of S.rows) r.w = S.width.get(r.name) || 1; renderRows(); });
+    }
     S.view = [st.view[0], st.view[1]];
     S.cursor = st.cursor;
     S.marker = st.marker;
@@ -176,6 +182,7 @@ async function loadSignals() {
   // the tree then opens one scope at a time, the list's filter searches there
   S.lazy = !Array.isArray(got);
   S.all = S.lazy ? [] : got;
+  S.allSet = S.lazy ? null : new Set(S.all.map(([n]) => n));
   S.width = new Map(S.all);
   if (S.lazy) await ensureWidths(S.rows.map((r) => r.name));
   for (const r of S.rows) r.w = S.width.get(r.name) || 1;
@@ -531,7 +538,7 @@ function splitName(n) {
 function renderRows() {
   const names = $('names');
   names.textContent = '';
-  ensureDims(S.rows.filter((r) => !r.div && r.w > 1).map((r) => r.name));
+  ensureDims(S.rows.filter((r) => !r.div && r.w > 1).map((r) => { const sl = sliceOf(r.name); return sl ? sl.base : r.name; }));
   if (!S.rows.length) {
     const e = document.createElement('div');
     e.className = 'empty';
@@ -550,13 +557,25 @@ function renderRows() {
       names.appendChild(d);
       return;
     }
-    const [sc, leaf] = splitName(r.name);
+    const sl = sliceOf(r.name);
     const sp1 = document.createElement('span'); sp1.className = 'sc'; sp1.textContent = '';
-    const sp2 = document.createElement('span'); sp2.textContent = leaf;
+    if (r.w > 1) {
+      // split a bus into the elements of its declared shape, or its bits; again to fold them back
+      const open = rowChildren(r).length > 0;
+      const x = document.createElement('span'); x.className = 'xp' + (open ? ' open' : ''); x.textContent = open ? '▾' : '▸';
+      x.title = open ? 'fold the elements back into this row' : 'split into elements (or bits) as rows below';
+      x.onclick = (e) => { e.stopPropagation(); toggleSlices(r); };
+      d.append(x);
+    } else if (sl) {
+      const x = document.createElement('span'); x.className = 'xp'; x.textContent = ' ';
+      d.append(x);
+    }
+    const sp2 = document.createElement('span'); sp2.textContent = sliceLabel(r.name);
+    if (sl) d.classList.add('slice');
     d.append(sp1, sp2);
-    const rg = rangeOf(r.name, r.w);
+    const rg = sliceRange(r.name, r.w);
     if (rg) { const g = document.createElement('span'); g.className = 'rg'; g.textContent = rg; d.append(g); }
-    d.title = r.name + rg + (r.w > 1 ? '  (' + rangeTitle(r.name, r.w) + ')' : '') + '  ·  ' + r.radix;
+    d.title = (sl ? `bits [${sl.hi}:${sl.lo}] of ${sl.base}` : r.name + rg + (r.w > 1 ? '  (' + rangeTitle(r.name, r.w) + ')' : '')) + '  ·  ' + r.radix;
     names.appendChild(d);
   });
   renderValues();
@@ -705,6 +724,102 @@ function rangeOf(name, w) {
 function rangeTitle(name, w) {
   const d = S.dims.get(name);
   return (d ? `declared ${d}` : '') + (w > 1 ? `${d ? ', ' : ''}${w} bits [${w - 1}:0] in the dump` : '');
+}
+
+// -- slice rows: the elements of a packed array, or single bits, as rows ------
+// A slice is named base[hi:lo] (bits of the dump signal base); what it is
+// called depends on the declared shape: x[7:4] of logic [1:0][3:0] x is x[1].
+// The signal list splits an entry the same way, to add elements or bits.
+const SLICE_RE = /^(.+)\[(\d+):(\d+)\]$/;
+function sliceOf(name) {
+  const m = SLICE_RE.exec(name);
+  if (!m || (S.allSet && S.allSet.has(name)) || !S.width.has(m[1])) return null;  // a dump name of its own
+  return { base: m[1], hi: +m[2], lo: +m[3] };
+}
+// the sizes of the declared dimensions, outermost first ([1:0][3:0] -> [2, 4]);
+// one dimension written with a parameter is sized from the flat width
+function dimCounts(base, w) {
+  const d = S.dims.get(base);
+  if (!d) return null;
+  const groups = [...d.matchAll(/\[([^\]]*)\]/g)].map((m) => m[1]);
+  const nums = groups.map((g) => { const m = /^(\d+):(\d+)$/.exec(g); return m ? [+m[1], +m[2]] : null; });
+  const counts = nums.map((m) => (m ? Math.abs(m[0] - m[1]) + 1 : null));
+  const unknown = counts.filter((c) => c === null).length;
+  const known = counts.reduce((p, c) => p * (c || 1), 1);
+  if (unknown > 1 || w % known) return null;
+  if (unknown === 1) counts[counts.indexOf(null)] = w / known;
+  if (counts.reduce((p, c) => p * c, 1) !== w) return null;
+  return { counts, groups: groups.map((g) => '[' + g + ']'), first: nums.map((m) => (m ? m[0] : null)), desc: nums.map((m) => (m ? m[0] >= m[1] : true)) };
+}
+// where bits [hi:lo] of base sit in its declared shape: the element path
+// ("[1]", "[1][3]") when the range is exactly an element, and what is left
+function elementPath(base, w, hi, lo) {
+  const dc = dimCounts(base, w);
+  if (!dc) return null;
+  let path = '', top = w - 1, size = w;
+  for (let k = 0; k < dc.counts.length; k++) {
+    const n = dc.counts[k], es = size / n;
+    const p = Math.floor((top - hi) / es);
+    const ehi = top - p * es, elo = ehi - es + 1;
+    if (lo < elo || hi > ehi) return null;  // across elements
+    const index = dc.first[k] === null ? (dc.desc[k] ? n - 1 - p : p) : (dc.desc[k] ? dc.first[k] - p : dc.first[k] + p);
+    path += `[${index}]`;
+    top = ehi; size = es;
+    if (hi === ehi && lo === elo) return { path, left: dc.counts.slice(k + 1), groups: dc.groups.slice(k + 1) };
+  }
+  return null;
+}
+function sliceLabel(name) {
+  const [, leaf] = splitName(name);
+  const sl = sliceOf(name);
+  if (!sl) return leaf;
+  const [, bleaf] = splitName(sl.base);
+  const ep = elementPath(sl.base, S.width.get(sl.base) || 0, sl.hi, sl.lo);
+  if (ep) return bleaf + ep.path;
+  return bleaf + (sl.hi === sl.lo ? `[${sl.hi}]` : `[${sl.hi}:${sl.lo}]`);
+}
+function sliceRange(name, w) {
+  const sl = sliceOf(name);
+  if (!sl) return rangeOf(name, w);
+  const ep = elementPath(sl.base, S.width.get(sl.base) || 0, sl.hi, sl.lo);
+  if (ep && ep.left.length > 1) return ep.groups.join('');
+  return w > 1 ? `[${w - 1}:0]` : '';
+}
+// what a name splits into: the elements of its next declared dimension,
+// else its bits (null when that would be more than 64 rows)
+function childSlicesOf(name, w) {
+  const sl = sliceOf(name) || { base: name, hi: w - 1, lo: 0 };
+  const width = sl.hi - sl.lo + 1;
+  if (width < 2) return [];
+  const bw = S.width.get(sl.base) || w;
+  const ep = sliceOf(name) ? elementPath(sl.base, bw, sl.hi, sl.lo) : { left: (dimCounts(sl.base, bw) || { counts: [] }).counts };
+  let n = width;
+  if (ep && ep.left.length && ep.left[0] > 1 && ep.left[0] < width && width % ep.left[0] === 0) n = ep.left[0];
+  if (n > 64) return null;
+  const es = width / n;
+  const out = [];
+  for (let p = 0; p < n; p++) {
+    const hi = sl.hi - p * es;
+    out.push({ name: `${sl.base}[${hi}:${hi - es + 1}]`, w: es });
+  }
+  for (const c of out) S.width.set(c.name, c.w);
+  return out;
+}
+function rowChildren(r) {
+  const sl = sliceOf(r.name) || { base: r.name, hi: r.w - 1, lo: 0 };
+  return S.rows.filter((x) => {
+    const y = sliceOf(x.name);
+    return y && x.name !== r.name && y.base === sl.base && y.hi <= sl.hi && y.lo >= sl.lo;
+  });
+}
+async function toggleSlices(r) {
+  const kids = rowChildren(r);
+  if (kids.length) { await cmd('remove', { signals: kids.map((k) => k.name) }); return; }
+  const want = childSlicesOf(r.name, r.w);
+  if (want === null) { toast(`${sliceLabel(r.name)} is ${r.w} bits wide and its declared shape is not known: too many rows`); return; }
+  if (!want.length) return;
+  const idx = S.rows.indexOf(r);
+  await cmd('add', { signals: want.map((k) => k.name), radix: r.radix, index: idx + 1 });
 }
 async function ensureWidths(names) {
   const want = names.filter((n) => !S.width.has(n));
@@ -1215,22 +1330,42 @@ function renderSigListNow(f, prefix0, total) {
   const LIMIT = 2000;
   ensureDims(listed.slice(0, LIMIT).filter(([, w]) => w > 1).map(([n]) => n));
   const prefix = f ? (S.scope ? S.scope + '.' : '') : (S.scope ? S.scope + '.' : '');
-  listed.slice(0, LIMIT).forEach(([n, w, kind], i) => {
+  // an entry, and below it (unfolded) the elements of its declared shape or
+  // its bits, which can be picked and added like any signal
+  const entry = (n, w, kind, i, depth) => {
     const d = document.createElement('div');
-    d.className = 'sig' + (S.pick.has(n) ? ' on' : '');
+    d.className = 'sig' + (S.pick.has(n) ? ' on' : '') + (depth ? ' slice' : '');
     d.draggable = true;
-    const a = document.createElement('span'); a.textContent = n.startsWith(prefix) ? n.slice(prefix.length) : n;
+    if (depth) d.style.paddingLeft = (8 + 14 * depth) + 'px';
+    if (w > 1) {
+      const open = S.listOpen.has(n);
+      const x = document.createElement('span'); x.className = 'xp' + (open ? ' open' : ''); x.textContent = open ? '▾' : '▸';
+      x.title = open ? 'fold' : 'unfold into elements (or bits)';
+      x.onclick = (e) => {
+        e.stopPropagation();
+        if (open) S.listOpen.delete(n);
+        else if (childSlicesOf(n, w) === null) { toast(`${sliceLabel(n)} is ${w} bits wide and its declared shape is not known: too many rows`); return; }
+        else S.listOpen.add(n);
+        renderSigList();
+      };
+      d.append(x);
+    } else {
+      const x = document.createElement('span'); x.className = 'xp'; x.textContent = ' ';
+      d.append(x);
+    }
+    const a = document.createElement('span'); a.textContent = depth ? sliceLabel(n) : (n.startsWith(prefix) ? n.slice(prefix.length) : n);
     // the declared type and direction, as the dump says: "out logic", "wire"
     const k = document.createElement('span'); k.className = 'k';
     const dir = (kind || '').split(' ')[0];
     if (dir === 'in' || dir === 'out' || dir === 'inout') k.classList.add(dir);
     k.textContent = kind || '';
-    const b = document.createElement('span'); b.className = 'w'; b.textContent = rangeOf(n, w);
+    const b = document.createElement('span'); b.className = 'w'; b.textContent = depth ? sliceRange(n, w) : rangeOf(n, w);
     const right = document.createElement('span'); right.className = 'r'; right.append(k, b);
     d.append(a, right);
-    d.title = n + (kind ? '  (' + kind + ')' : '') + (w > 1 ? '  ' + rangeTitle(n, w) : '');
+    const sl = sliceOf(n);
+    d.title = (sl ? `bits [${sl.hi}:${sl.lo}] of ${sl.base}` : n + (kind ? '  (' + kind + ')' : '') + (w > 1 ? '  ' + rangeTitle(n, w) : ''));
     d.onclick = (e) => {
-      if (e.shiftKey && S.pickAnchor != null) {
+      if (e.shiftKey && S.pickAnchor != null && i != null) {
         const [lo, hi] = [Math.min(S.pickAnchor, i), Math.max(S.pickAnchor, i)];
         for (let k = lo; k <= hi; k++) S.pick.add(listed[k][0]);
       } else if (e.ctrlKey || e.metaKey) { S.pick.has(n) ? S.pick.delete(n) : S.pick.add(n); S.pickAnchor = i; }
@@ -1244,7 +1379,11 @@ function renderSigListNow(f, prefix0, total) {
       e.dataTransfer.effectAllowed = 'copy';
     };
     box.appendChild(d);
-  });
+    if (w > 1 && S.listOpen.has(n) && depth < 6) {
+      for (const c of childSlicesOf(n, w) || []) entry(c.name, c.w, '', null, depth + 1);
+    }
+  };
+  listed.slice(0, LIMIT).forEach(([n, w, kind], i) => entry(n, w, kind, i, 0));
   if (listed.length > LIMIT) {
     const m = document.createElement('div'); m.className = 'more';
     m.textContent = `… ${listed.length - LIMIT} more, narrow the filter`;
