@@ -340,9 +340,11 @@ class Export:
                     ln = _try(s, "line_no") or 0
                     self.files.add(f)
                     _, ikey = self.module_key(s)
-                    m["instances"][base] = {"module": ikey, "file": self.rel(f), "line": ln,
-                                            "col": self.col_of(f, ln, base), "gen": gen, "wildcard": False,
-                                            "conns": self.conns(s, f)}
+                    inst = {"module": ikey, "file": self.fi(f), "line": ln, "col": self.col_of(f, ln, base),
+                            "conns": self.conns(s, f)}
+                    if gen:
+                        inst["gen"] = gen
+                    m["instances"][base] = inst
                 node[n] = self.walk(s)
             elif t in ("npiGenScope", "npiGenScopeArray", "npiGenerateScope", "npiNamedBegin", "npiNamedFork"):
                 label = re.sub(r"\[.*\]$", "", n)
@@ -445,11 +447,11 @@ class Export:
         for p in _try(inst, "port_handles") or []:
             pname = _name(p)
             toks = []
-            for tok in self.expr_ids(_try(p, "high_conn_handle")):
-                if tok[0] == "id":
-                    toks.append(["id", tok[1], ln, self.col_of(file, ln, tok[1])])
-                else:
-                    toks.append([tok[0], tok[1], 0, 0])  # op or num
+            for kind, text in self.expr_ids(_try(p, "high_conn_handle")):
+                # the text alone when its first character tells the kind (format 2)
+                c = text[:1]
+                shown = "id" if (c.isalpha() or c in "_$\\") else "num" if (c.isdigit() or c == "'") else "op"
+                toks.append(text if shown == kind else [kind, text])
             out.append([pname, toks, ln, self.col_of(file, ln, "." + pname) if pname else 0])
         return out
 

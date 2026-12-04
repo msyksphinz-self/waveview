@@ -199,6 +199,33 @@ def ident_at_file(text):
 # ---------------------------------------------------------------------------
 
 
+def tok_kind(text):
+    """The kind a token's text shows: an identifier, a number, else an operator."""
+    c = text[:1]
+    if c.isalpha() or c in "_$\\":
+        return "id"
+    if c.isdigit() or c == "'":
+        return "num"
+    return "op"
+
+
+def tok_out(t):
+    """A connection token for the design JSON: its text alone when the kind
+    follows from it, else [kind, text]. (Positions of these tokens are not
+    used: the connection carries the line.)"""
+    return t.text if tok_kind(t.text) == t.kind else [t.kind, t.text]
+
+
+def tok_in(t):
+    """A connection token from the design JSON, in any of its forms: text,
+    [kind, text], or format 1's [kind, text, line, col]."""
+    if isinstance(t, str):
+        return Tok(tok_kind(t), t, 0, 0)
+    if len(t) == 2:
+        return Tok(t[0], t[1], 0, 0)
+    return Tok(*t)
+
+
 class Loc:
     __slots__ = ("file", "line", "col", "kind", "detail")
 
@@ -1193,8 +1220,9 @@ class Index:
     def _doc(self):
         """Format 2 (docs/design_format.md): locations name their file by
         its index in `files`, the instance tree is `tops` and each module's
-        `kids`, and a module whose body is that of another one (a parameter
-        set that changed nothing) is written as `same`."""
+        `kids`, connection tokens are their text (the kind read off its
+        first character), and a module whose body is that of another one (a
+        parameter set that changed nothing) is written as `same`."""
         files = list(self.files)
         fi = {f: k for k, f in enumerate(files)}
 
@@ -1220,12 +1248,7 @@ class Index:
                 "decls": {n: [F(l.file), l.line, l.col, l.kind] for n, l in m.decls.items()},
                 "drivers": locs(m.drivers),
                 "gen": m.gen_labels,
-                "instances": {
-                    n: {"module": i.mtype, "file": i.file, "line": i.line, "col": i.col, "gen": i.gen,
-                        "wildcard": i.wildcard,
-                        "conns": [[p, [[t.kind, t.text, t.line, t.col] for t in toks], ln, col]
-                                  for p, toks, ln, col in i.conns]}
-                    for n, i in m.instances.items()},
+                "instances": {n: self._inst_doc(i, F) for n, i in m.instances.items()},
                 "kids": m.kids,
             }
             if m.loads is not None:
@@ -1235,6 +1258,16 @@ class Index:
             bodies.setdefault(body, m.name)
         return {"format": "waveview-design/2", "producer": self.producer, "root": self.root,
                 "files": files, "modules": mods, "tops": self.tops}
+
+    @staticmethod
+    def _inst_doc(i, F):
+        d = {"module": i.mtype, "file": F(i.file), "line": i.line, "col": i.col,
+             "conns": [[p, [tok_out(t) for t in toks], ln, col] for p, toks, ln, col in i.conns]}
+        if i.gen:
+            d["gen"] = i.gen
+        if i.wildcard:
+            d["wildcard"] = True
+        return d
 
     @classmethod
     def load_json(cls, path, root=None):
@@ -1288,7 +1321,7 @@ class Index:
             for n, i in d.get("instances", {}).items():
                 inst = Instance(n, i["module"], F(i.get("file", m.file)), i["line"], i.get("col", 0))
                 inst.gen, inst.wildcard = i.get("gen"), i.get("wildcard", False)
-                inst.conns = [(p, [Tok(*t) for t in toks], ln, col) for p, toks, ln, col in i.get("conns", [])]
+                inst.conns = [(p, [tok_in(t) for t in toks], ln, col) for p, toks, ln, col in i.get("conns", [])]
                 m.instances[n] = inst
             m.kids = d.get("kids", {})
             idx.modules[name] = m
@@ -1804,6 +1837,12 @@ def run_selftest():
     check("design JSON 2: locations name files by index", doc["format"] == "waveview-design/2"
           and Index.doc_format(js) == "waveview-design/2"
           and all(isinstance(v[0], int) for m in doc["modules"].values() if "same" not in m for v in m["decls"].values()))
+    conn = next(c for c in doc["modules"]["top"]["instances"]["u_leaf"]["conns"] if c[0] == "i_d")
+    kinds = [(t.kind, t.text) for t in map(tok_in, ["x", "[", "3", "]", "'0", ["str", "\"s\""], ["id", "y", 4, 5]])]
+    check("design JSON 2: connection tokens are their text", conn[1] == ["din"] and isinstance(conn[2], int)
+          and kinds == [("id", "x"), ("op", "["), ("num", "3"), ("op", "]"), ("num", "'0"), ("str", "\"s\""), ("id", "y")]
+          and [(p, [t.text for t in toks]) for p, toks, _, _ in back.modules["top"].instances["u_leaf"].conns]
+          == [(p, [t.text for t in toks]) for p, toks, _, _ in idx.modules["top"].instances["u_leaf"].conns])
     # an export leaves the loads out: they come from the text when asked
     for m in doc["modules"].values():
         m.pop("loads", None)

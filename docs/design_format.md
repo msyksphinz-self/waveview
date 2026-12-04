@@ -83,22 +83,24 @@ example.
 
 ```json
 {
-  "module": "scariv_rob", "file": "core/rtl/top/scariv_top.sv", "line": 272, "col": 2,
-  "gen": null, "wildcard": false,
+  "module": "scariv_rob", "file": 3, "line": 272, "col": 2,
   "conns": [
-    ["o_rob_head", [["id", "w_rob_head", 277, 24]], 277, 4],
-    ["o_out", [["id", "w_arr", 32, 41], ["op", "[", 0, 0], ["id", "g", 32, 47], ["op", "]", 0, 0]], 32, 37]
+    ["o_rob_head", ["w_rob_head"], 277, 4],
+    ["o_out", ["w_arr", "[", "g", "]"], 32, 37]
   ]
 }
 ```
 
-- `module`: module key of the instantiated module
-- `gen`: label of the enclosing generate block, or null
+- `module`: module key of the instantiated module; `file` as in a location
+- `gen`: label of the enclosing generate block, when there is one
 - `conns`: `[port, expression tokens, line, column]`. The tokens are the
-  identifiers of the connected expression; identifiers used as an index are
-  wrapped in `["op","[" ...]` / `["op","]" ...]` so that an output port is
-  taken to drive only the base signal. A positional connection has port null
-  and is matched to `ports` by order. `wildcard` is true for `.*`
+  identifiers of the connected expression, as their text: a token starting
+  with a letter, `_`, `$` or `\` is an identifier, with a digit or `'` a
+  number, anything else an operator; a token whose kind does not follow
+  from its text is `[kind, text]`. Identifiers used as an index are wrapped
+  in `"["` / `"]"` so that an output port is taken to drive only the base
+  signal. A positional connection has port null and is matched to `ports`
+  by order. `wildcard` is true for `.*` (left out otherwise)
 
 ## Writing an exporter
 
@@ -115,7 +117,8 @@ exposes each of these; the exporter only maps them to this shape. Reads
 ## Format 1
 
 `"format": "waveview-design/1"` wrote every location with its file path
-(`["core/rtl/x.sv", 102, 16, "decl"]`), always included `loads`, had no
+(`["core/rtl/x.sv", 102, 16, "decl"]`), every connection token as
+`[kind, text, line, column]`, always included `loads`, had no
 `same` modules, and listed the instance tree flat, in `hier`
 (`{"tb.u_dut.u_rob": "scariv_rob", ...}`, every instance path). On a design
 of a few million instances that came to over a gigabyte; format 2 of the
