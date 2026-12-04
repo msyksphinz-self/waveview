@@ -881,7 +881,7 @@ class Hub:
             except OSError:
                 pass
         with self.lock:
-            idx.place_roots([s.name for s in self.wave.signals])
+            idx.place_roots(lambda: [s.name for s in self.wave.signals])
             self.src = idx
             self.src_mtimes = mt
             self.src_status = "%s: %d modules from %d files (%.1fs)" % (
@@ -914,7 +914,7 @@ class Hub:
 
         idx.reader = reader
         with self.lock:
-            idx.place_roots([s.name for s in self.wave.signals])
+            idx.place_roots(lambda: [s.name for s in self.wave.signals])
             self.src = idx
             self.src_mtimes = {}
             self.src_status = "%s on %s: %d modules (%.1fs)" % (idx.producer, r.host, len(idx.modules),
@@ -1676,7 +1676,7 @@ class Hub:
                 self.traffic_old = [a + getattr(old, k, 0) for a, k in zip(self.traffic_old, ("rx", "tx", "reqs", "wire"))]
                 old.close()
                 if self.src is not None:
-                    self.src.place_roots([s.name for s in wave.signals])
+                    self.src.place_roots(lambda: [s.name for s in wave.signals])
                 self.mtime = sig
                 self.gen += 1
                 self._fix_state()

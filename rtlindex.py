@@ -918,7 +918,9 @@ class Index:
         instances of a module that nothing in the index instantiates."""
         self.anchors = {}
         if self.tops:
-            return
+            return  # an elaborated tree says where every scope is
+        if callable(names):
+            names = names()  # listing a huge dump's names is only worth it here
         kids = {}
         for n in names:
             comps = n.split(".")
